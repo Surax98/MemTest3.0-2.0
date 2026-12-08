@@ -1,0 +1,23 @@
+pkgbase = memtest-git
+	pkgdesc = MemTest1.0+4.0: multi-threaded RAM stability tester with a terminal view and a Qt6 GUI
+	pkgver = r1.81134a6
+	pkgrel = 1
+	url = https://github.com/Surax98/memtest
+	install = memtest.install
+	arch = x86_64
+	license = LicenseRef-unknown
+	license = OFL-1.1
+	makedepends = cmake
+	makedepends = git
+	depends = glibc
+	depends = gcc-libs
+	depends = libcap
+	depends = qt6-base
+	depends = qt6-svg
+	depends = hicolor-icon-theme
+	provides = memtest
+	conflicts = memtest
+	source = memtest::git+https://github.com/Surax98/memtest.git
+	sha256sums = SKIP
+
+pkgname = memtest-git

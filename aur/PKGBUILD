@@ -1,0 +1,39 @@
+# Maintainer: Surax98 <giacomo.surace@gmail.com>
+pkgname=memtest-git
+_pkgname=memtest
+pkgver=r1.81134a6
+pkgrel=1
+pkgdesc="MemTest1.0+4.0: multi-threaded RAM stability tester with a terminal view and a Qt6 GUI"
+arch=('x86_64')
+url="https://github.com/Surax98/memtest"   # TODO: the public repository this package builds from
+license=('LicenseRef-unknown' 'OFL-1.1')     # TODO: the project's licence; OFL-1.1 covers the bundled fonts
+depends=('glibc' 'gcc-libs' 'libcap' 'qt6-base' 'qt6-svg' 'hicolor-icon-theme')
+makedepends=('cmake' 'git')
+provides=("$_pkgname")
+conflicts=("$_pkgname")
+install=memtest.install
+source=("$_pkgname::git+$url.git")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd "$_pkgname"
+  printf "r%s.%s" "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+}
+
+build() {
+  cmake -S "$_pkgname" -B build \
+    -DCMAKE_BUILD_TYPE=None \
+    -DCMAKE_INSTALL_PREFIX=/usr \
+    -DMEMTEST_CONFIG_DIR=/usr/share/memtest/configs
+  cmake --build build
+}
+
+check() {
+  ctest --test-dir build --output-on-failure
+}
+
+package() {
+  DESTDIR="$pkgdir" cmake --install build
+  install -Dm644 "$_pkgname/README.md" -t "$pkgdir/usr/share/doc/$pkgname"
+  install -Dm644 "$_pkgname"/gui/resources/fonts/*-OFL.txt -t "$pkgdir/usr/share/licenses/$pkgname"
+}

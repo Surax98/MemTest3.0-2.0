@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=MemTest1.0+4.0
+GenericName=RAM Stability Tester
+Comment=Stress-test your memory overclock
+Exec=memtest-gui
+Icon=memtest
+Terminal=false
+Categories=System;Monitor;
+Keywords=ram;memory;stress;overclock;stability;

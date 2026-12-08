@@ -1,0 +1,26 @@
+// MemTest1.0+4.0 test kernels (SSE2): address-derived patterns, SimpleTest, RefreshStable, mirror tests.
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+#include <emmintrin.h>
+
+typedef struct {            // [Global Memory Setup] + [Main Section] Time (%)
+    uint32_t main_time;     // cfg+0x48
+    uint32_t channels;      // cfg+0x70
+    uint32_t interleave;    // cfg+0x74
+    uint32_t width_bits;    // cfg+0x78
+    uint32_t op_block;      // cfg+0x7c
+} mt_global;
+
+typedef struct {            // [TestN]
+    uint32_t mode, p0, p1;  // Pattern Mode / Param0 / Param1  (ctx+0x30..0x38)
+    uint32_t parameter;     // Parameter                       (ctx+0x3c)
+    uint32_t time_pct;      // Time (%), 0..255                 (ctx+0x44)
+} mt_test;
+
+// Return: 1 = pass, 0 = data error (mask filled) or invalid block.
+int mt_simple(uint8_t *base, size_t size, const mt_test *t, const mt_global *g, __m128i *err);
+int mt_refresh_fill(uint8_t *base, size_t size, const mt_global *g);
+int mt_refresh_verify(uint8_t *base, size_t size, const mt_global *g, __m128i *err);
+int mt_mirror(uint8_t *base, size_t size, const mt_test *t, const mt_global *g);
+int mt_mirror128(uint8_t *base, size_t size, const mt_test *t, const mt_global *g);

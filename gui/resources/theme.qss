@@ -1,0 +1,107 @@
+/* MemTest1.0+4.0 theme. @TOKENS are filled in from the colour table in main.cpp (Theme::tokens). */
+
+QWidget { background: transparent; color: @TEXT; font-family: "Inter"; font-size: 14px; }
+QScrollArea, QWidget#page { background: @BG; border: none; }
+QToolTip { background: @PANEL; color: @TEXT; border: 1px solid @BORDER; padding: 6px 8px; }
+
+*[mono="true"] { font-family: "JetBrains Mono"; }
+
+/* ---- header ---- */
+QLabel#logo { background: #16213A; border: 1px solid #2A3A60; border-radius: 10px; }
+QLabel#appTitle { font-size: 19px; font-weight: 700; }
+QLabel#badge { background: #16213A; border: 1px solid #2A3A60; border-radius: 10px; color: #9FB8FF;
+               font-size: 11px; font-weight: 600; padding: 3px 9px; }
+QFrame#pill { background: @PANEL; border: 1px solid @BORDER; border-radius: 16px; }
+QLabel#pillText { font-weight: 500; }
+QLabel#testCount { color: @SECONDARY; font-size: 12px; }
+
+/* ---- panels ---- */
+QFrame#panel { background: @PANEL; border: 1px solid @BORDER; border-radius: 16px; }
+QLabel#fieldLabel { color: @MUTED; font-size: 11px; font-weight: 600; }
+QLabel#panelTitle { font-size: 15px; font-weight: 600; }
+QLabel#legend { color: @SECONDARY; font-size: 12px; }
+QLabel#counter { color: #C9CFDA; font-size: 12px; }
+QLabel#note, QLabel#statLabel { color: @MUTED; font-size: 12px; }
+QLabel#overline { color: @SECONDARY; font-size: 12px; font-weight: 600; }
+QLabel#bigTitle { font-size: 30px; font-weight: 700; }
+QLabel#subtitle { color: @SECONDARY; font-size: 15px; }
+QLabel#bigPct { font-size: 40px; font-weight: 700; }
+QLabel#statValue { font-size: 17px; }
+
+/* ---- inputs ---- */
+QComboBox, QPushButton, QToolButton, QFrame#stepper {
+    background: @INNER; border: 1px solid @INNER_BORDER; border-radius: 10px; min-height: 42px;
+}
+QComboBox { padding: 0 14px; }
+QComboBox::drop-down { border: none; width: 34px; }
+QComboBox::down-arrow { image: url(:/icons/chevron-down.svg); width: 16px; height: 16px; }
+QComboBox::down-arrow:disabled { image: none; }
+QComboBox QAbstractItemView { background: @PANEL; border: 1px solid @BORDER; selection-background-color: #1A2235;
+                              outline: 0; padding: 4px; }
+QPushButton { padding: 0 16px; background: @BUTTON; }
+QPushButton:hover, QToolButton:hover, QComboBox:hover { border-color: #3A4352; }
+QComboBox:focus, QPushButton:focus, QToolButton:focus { border: 2px solid @ACCENT; }
+QComboBox:disabled, QPushButton:disabled, QToolButton:disabled, QLabel:disabled { color: @TIMESTAMP; }
+
+QFrame#stepper QToolButton { background: transparent; border: none; border-radius: 10px; min-width: 44px; max-width: 44px;
+                             min-height: 42px; font-size: 18px; color: #C9CFDA; }
+QFrame#stepper QToolButton:hover { background: @BUTTON; }
+QFrame#stepper QToolButton:focus { border: 2px solid @ACCENT; }
+QLabel#stepValue { font-size: 16px; min-width: 40px; }
+
+QPushButton#primary { background: @ACCENT; border: 1px solid @ACCENT; color: @BG; font-weight: 600; min-width: 132px; }
+QPushButton#primary:focus { border: 2px solid #CFDCFF; }
+QPushButton#primary[running="true"] { background: @ERR_BG; border: 1px solid @ERR_BORDER; color: @ERR_TEXT; }
+QPushButton#primary:disabled { background: @BUTTON; border-color: @INNER_BORDER; color: @TIMESTAMP; }
+
+/* ---- progress ---- */
+QProgressBar { background: @TRACK; border: none; border-radius: 5px; max-height: 10px; min-height: 10px; }
+QProgressBar::chunk { background: @ACCENT; border-radius: 5px; }
+QProgressBar#thin { border-radius: 2px; max-height: 4px; min-height: 4px; }
+QProgressBar#thin::chunk { border-radius: 2px; }
+
+/* ---- errors card ---- */
+QFrame#errCard { background: @OK_BG; border: 1px solid @OK_BORDER; border-radius: 16px; }
+QFrame#errCard QLabel#errLabel { color: @OK_LABEL; font-size: 12px; font-weight: 600; }
+QFrame#errCard QLabel#errCount { color: @SUCCESS; font-size: 72px; font-weight: 700; }
+QFrame#errCard QLabel#errNote { color: @OK_NOTE; }
+QFrame#errCard[bad="true"] { background: @ERR_BG; border-color: @ERR_BORDER; }
+QFrame#errCard[bad="true"] QLabel#errLabel, QFrame#errCard[bad="true"] QLabel#errCount,
+QFrame#errCard[bad="true"] QLabel#errNote { color: @ERR_TEXT; }
+
+/* ---- status dots ---- */
+QLabel#dot { border-radius: 4px; min-width: 8px; max-width: 8px; min-height: 8px; max-height: 8px; background: @QUEUED; }
+QLabel#dot[state="passed"] { background: @SUCCESS; }
+QLabel#dot[state="running"] { background: @ACCENT; }
+QLabel#pillDot { border-radius: 4px; min-width: 8px; max-width: 8px; min-height: 8px; max-height: 8px; background: #5A6272; }
+QLabel#pillDot[state="active"] { background: @SUCCESS; }
+
+/* ---- test tiles (state: queued | running | passed | partial | failed | off) ---- */
+QFrame#tile { background: @INNER; border: 1px solid @BORDER; border-radius: 12px; }
+QFrame#tile[state="running"] { background: @RUN_BG; border-color: @ACCENT; }
+QLabel#tileNum { font-size: 18px; font-weight: 600; }
+QLabel#tileNum[state="queued"], QLabel#tileNum[state="off"] { color: @MUTED; }
+QLabel#tileStatus { font-size: 11px; font-weight: 600; color: @TIMESTAMP; }
+QLabel#tileStatus[state="passed"] { color: @SUCCESS; }
+QLabel#tileStatus[state="running"] { color: @ACCENT_LIGHT; }
+QLabel#tileStatus[state="partial"] { color: @SECONDARY; }
+QLabel#tileStatus[state="failed"] { color: @ERR_TEXT; }
+QProgressBar#tileBar { border-radius: 2px; max-height: 4px; min-height: 4px; }
+QProgressBar#tileBar::chunk { border-radius: 2px; background: @ACCENT; }
+QProgressBar#tileBar[state="passed"]::chunk, QProgressBar#tileBar[state="partial"]::chunk { background: @SUCCESS; }
+QProgressBar#tileBar[state="failed"]::chunk { background: @ERR_TEXT; }
+QLabel#tileTime { color: @MUTED; font-size: 8.6pt; font-weight: 500; }
+QLabel#tileErr { color: @OK_LABEL; font-size: 8.6pt; font-weight: 500; }
+QLabel#tileErr[bad="true"] { color: @ERR_TEXT; }
+
+/* ---- log ---- */
+QPushButton#seg { min-height: 30px; max-height: 32px; padding: 0 12px; background: transparent; color: @SECONDARY; }
+QPushButton#seg:checked { background: @BUTTON; color: @TEXT; border-color: #3A4352; }
+QToolButton#iconBtn { min-height: 30px; max-height: 32px; min-width: 32px; max-width: 32px; background: transparent; }
+QPlainTextEdit#console { background: @BG; border: 1px solid @TRACK; border-radius: 12px; padding: 10px 12px;
+                         font-family: "JetBrains Mono"; font-size: 9.4pt; }
+QScrollBar:vertical { background: transparent; width: 10px; margin: 4px; }
+QScrollBar::handle:vertical { background: @INNER_BORDER; border-radius: 3px; min-height: 30px; }
+QScrollBar:horizontal { background: transparent; height: 10px; margin: 4px; }
+QScrollBar::handle:horizontal { background: @INNER_BORDER; border-radius: 3px; min-width: 30px; }
+QScrollBar::add-line, QScrollBar::sub-line, QScrollBar::add-page, QScrollBar::sub-page { background: none; height: 0; width: 0; }

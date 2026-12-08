@@ -1,0 +1,8 @@
+# memtest locks its test memory (mlock) so it can't be swapped out; this allows it without root.
+post_install() {
+  setcap cap_ipc_lock+ep /usr/bin/memtest
+}
+
+post_upgrade() {
+  post_install
+}
