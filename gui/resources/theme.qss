@@ -54,6 +54,16 @@ QPushButton#primary:focus { border: 2px solid #CFDCFF; }
 QPushButton#primary[running="true"] { background: @ERR_BG; border: 1px solid @ERR_BORDER; color: @ERR_TEXT; }
 QPushButton#primary:disabled { background: @BUTTON; border-color: @INNER_BORDER; color: @TIMESTAMP; }
 
+/* ---- checkboxes ---- */
+QCheckBox { spacing: 8px; }
+QCheckBox::indicator { width: 18px; height: 18px; border: 1px solid @INNER_BORDER; border-radius: 5px; background: @INNER; }
+QCheckBox::indicator:hover { border-color: #3A4352; }
+QCheckBox::indicator:focus { border: 2px solid @ACCENT; }
+QCheckBox::indicator:checked { background: @ACCENT; border-color: @ACCENT; image: url(:/icons/check.svg); }
+QCheckBox::indicator:disabled { background: @TRACK; border-color: @BORDER; }
+QCheckBox:disabled { color: @TIMESTAMP; }
+QComboBox QAbstractItemView::item:disabled { color: @TIMESTAMP; }
+
 /* ---- progress ---- */
 QProgressBar { background: @TRACK; border: none; border-radius: 5px; max-height: 10px; min-height: 10px; }
 QProgressBar::chunk { background: @ACCENT; border-radius: 5px; }

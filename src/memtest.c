@@ -5,7 +5,9 @@
 #define _GNU_SOURCE
 #include <ctype.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdatomic.h>
@@ -16,6 +18,7 @@
 #include <stdarg.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 #include "kernels.h"
@@ -347,6 +350,128 @@ static void populate(uint8_t *p, size_t n, int warn)
 // --linux: one thread per CPU (64-bit needs no oversubscription), all free memory, split per thread
 // into equal windows of at most Testing Window Size, so block sizes behave as in classic mode; locked, 2 MB pages.
 static int linux_mode;
+
+// ---------------------------------------------------------------- page sizes
+// Each cycle tests one page size, rotating through page_kb[]. 4 KB: MADV_NOHUGEPAGE. Larger sizes:
+// MADV_HUGEPAGE, and the kernel picks the largest size enabled in sysfs. A program can't choose an
+// mTHP size (16 KB..1 MB) itself, so as root memtest enables only the cycle's size (as "madvise")
+// and puts the original settings back during 4 KB cycles and on exit (not after SIGKILL).
+#define THP "/sys/kernel/mm/transparent_hugepage"
+static int page_kb[16], npage, cur_kb = 4, thp_root, page_usable;   // usable: the size MADV_HUGEPAGE gets now (0: none)
+static int thp_kb[16], nthp;               // sizes with a per-size control
+static char thp_path[16][80], thp_saved[16][16];
+static volatile sig_atomic_t thp_changed;
+static long nr_base;                       // nr_anon of this cycle's size before allocating
+
+static int bracketed(const char *path, char *out, size_t n)   // the [selected] word of a sysfs choice
+{
+    char b[128] = "";
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    char *ok = fgets(b, sizeof b, f);
+    fclose(f);
+    char *a = ok ? strchr(b, '[') : NULL, *z = a ? strchr(a, ']') : NULL;
+    if (!z) return 0;
+    snprintf(out, n, "%.*s", (int)(z - a - 1), a + 1);
+    return 1;
+}
+
+static void thp_set(int i, const char *v)   // async-signal-safe: also used from signal handlers
+{
+    int fd = open(thp_path[i], O_WRONLY);
+    if (fd < 0) return;
+    if (write(fd, v, strlen(v)) < 0) {}
+    close(fd);
+}
+
+static void thp_restore(void)
+{
+    if (!thp_changed) return;
+    for (int i = 0; i < nthp; i++) thp_set(i, thp_saved[i]);
+    thp_changed = 0;
+}
+
+static long thp_nr_anon(int kb)   // system-wide count of anonymous folios of this size (-1: unknown)
+{
+    char path[96];
+    long n = -1;
+    snprintf(path, sizeof path, THP "/hugepages-%dkB/stats/nr_anon", kb);
+    FILE *f = fopen(path, "r");
+    if (f && fscanf(f, "%ld", &n) != 1) n = -1;
+    if (f) fclose(f);
+    return n;
+}
+
+static void pages_init(void)
+{
+    static const int sizes[] = { 2048, 1024, 512, 256, 128, 64, 32, 16 };
+    char top[16] = "never", v[16];
+    bracketed(THP "/enabled", top, sizeof top);
+    int usable = 0;   // largest size this process can get without changing anything
+    for (int i = 0; i < 8; i++) {
+        snprintf(thp_path[nthp], sizeof thp_path[0], THP "/hugepages-%dkB/enabled", sizes[i]);
+        if (!bracketed(thp_path[nthp], v, sizeof v)) continue;
+        if (!usable && (!strcmp(v, "always") || !strcmp(v, "madvise") || (!strcmp(v, "inherit") && strcmp(top, "never"))))
+            usable = sizes[i];
+        strcpy(thp_saved[nthp], v);
+        thp_kb[nthp++] = sizes[i];
+    }
+    page_usable = usable;
+    thp_root = nthp && geteuid() == 0 && access(thp_path[0], W_OK) == 0;
+    if (!linux_mode) { page_kb[npage++] = 4; return; }   // classic: plain 4 KB pages
+    if (thp_root) {   // 2 MB, 4 KB, then every mTHP size from the largest
+        for (int i = 0; i < nthp; i++) {
+            page_kb[npage++] = thp_kb[i];
+            if (i == 0) page_kb[npage++] = 4;
+        }
+    } else {
+        if (usable) page_kb[npage++] = usable;
+        page_kb[npage++] = 4;
+    }
+}
+
+static char *kb_str(char *b, int kb)
+{
+    if (kb >= 1024) sprintf(b, "%d MB", kb >> 10); else sprintf(b, "%d KB", kb);
+    return b;
+}
+
+static int page_rootless(int kb) { return kb == 4 || kb == page_usable; }
+
+// --pages 2m,64k,4k (or KB numbers): use these sizes, one per cycle. 0 = ok, else prints why not.
+static int pages_parse(const char *arg)
+{
+    char buf[256], kb[16];
+    snprintf(buf, sizeof buf, "%s", arg);
+    npage = 0;
+    for (char *t = strtok(buf, ","); t; t = strtok(NULL, ",")) {
+        char *e;
+        long v = strtol(t, &e, 10);
+        if (*e == 'm' || *e == 'M') v *= 1024, e++;
+        else if (*e == 'k' || *e == 'K') e++;
+        int ok = !*e && e != t && v == 4;
+        for (int i = 0; i < nthp && !ok && !*e && e != t; i++) ok = thp_kb[i] == v;
+        if (!ok) return fprintf(stderr, "--pages: %s is not a page size this kernel offers\n", t), 1;
+        if (!page_rootless((int)v) && !thp_root)
+            return fprintf(stderr, "--pages: %s pages need root (THP sizes are switched system-wide)\n", kb_str(kb, (int)v)), 1;
+        if (npage == 16) return fprintf(stderr, "--pages: at most 16 entries\n"), 1;
+        page_kb[npage++] = (int)v;
+    }
+    return npage ? 0 : (fprintf(stderr, "--pages: no sizes given\n"), 1);
+}
+
+static long pages_cycle(int cycle)   // pick and enable this cycle's page size; returns the nr_anon baseline
+{
+    cur_kb = page_kb[(cycle - 1) % npage];
+    if (thp_root) {
+        if (cur_kb == 4) thp_restore();
+        else {
+            thp_changed = 1;
+            for (int i = 0; i < nthp; i++) thp_set(i, thp_kb[i] == cur_kb ? "madvise" : "never");
+        }
+    }
+    return cur_kb > 4 && cur_kb < 2048 ? thp_nr_anon(cur_kb) : -1;
+}
 static size_t thr_bytes, win_bytes;
 static atomic_int step_done[34];   // threads finished per step; the last one prints progress
 
@@ -379,24 +504,33 @@ static void *worker(void *arg)
             cur_cycle = cycle;
             last_done = -2;
             size_cycle(cycle);
+            nr_base = pages_cycle(cycle);
             for (int i = 0; i < 34; i++) step_done[i] = 0;
         }
         thr_step[th] = -2;
         pthread_barrier_wait(&bar);
         uint8_t *m = mmap(NULL, thr_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (m == MAP_FAILED) { perror("mmap"); exit(3); }
-        if (linux_mode) madvise(m, thr_bytes, MADV_HUGEPAGE);
+        madvise(m, thr_bytes, cur_kb == 4 ? MADV_NOHUGEPAGE : MADV_HUGEPAGE);
         populate(m, thr_bytes, th == 0 && cycle == 1);
         if (pthread_barrier_wait(&bar) == PTHREAD_BARRIER_SERIAL_THREAD) {
-            if (linux_mode) {
+            char kb[16];
+            double total = (double)thr_bytes * nthreads, got = -1;   // bytes on the requested size, -1: unknown
+            if (cur_kb == 2048) {
                 FILE *f = fopen("/proc/self/smaps_rollup", "r");
                 char l[128];
                 long huge = 0;
                 while (f && fgets(l, sizeof l, f)) sscanf(l, "AnonHugePages: %ld", &huge);
                 if (f) fclose(f);
-                INFO(page_line, "%.0f%% on 2 MB pages%s", 100.0 * (double)(huge << 10) / ((double)thr_bytes * nthreads),
-                     huge ? "" : " (enable THP: echo madvise > /sys/kernel/mm/transparent_hugepage/enabled)");
+                got = (double)(huge << 10);
+            } else if (cur_kb > 4) {
+                long n = thp_nr_anon(cur_kb);
+                if (n >= 0 && nr_base >= 0) got = (double)(n - nr_base) * cur_kb * 1024;
             }
+            if (cur_kb == 4) INFO(page_line, "pages: 4 KB");
+            else if (got < 0) INFO(page_line, "pages: %s", kb_str(kb, cur_kb));
+            else INFO(page_line, "pages: %s (%.0f%% of memory)%s", kb_str(kb, cur_kb), got > total ? 100.0 : 100 * got / total,
+                      got > 0 || thp_root ? "" : " (enable THP: echo madvise > " THP "/enabled)");
             t_cycle = now();
         }
         pthread_barrier_wait(&bar);
@@ -515,25 +649,92 @@ static void *ui_loop(void *arg)
 // First Ctrl+C stops cleanly after the current block; a second one exits at once.
 static void on_sigint2(int s)
 {
-    (void)s;
-    if (tui && write(1, screen_off, sizeof screen_off - 1) < 0) _exit(130);
-    _exit(130);
+    thp_restore();
+    if (tui && write(1, screen_off, sizeof screen_off - 1) < 0) _exit(128 + s);
+    _exit(128 + s);
 }
 static void on_sigint(int s) { (void)s; stop = 1; signal(SIGINT, on_sigint2); }
+
+// --serve: root helper for the GUI, started once through pkexec. Commands on stdin, one per line:
+//   run<TAB>arg<TAB>...   start memtest with these arguments (its output goes to our stdout)
+//   stop                  Ctrl+C for the running test
+// Prints "serve ready" once, and "run exited <code>" when a run ends. When stdin closes (GUI quit or
+// crashed) the running test gets SIGTERM, which puts the THP settings back, and the helper exits.
+static void serve_cmd(char *cmd, const char *self, pid_t *child)
+{
+    if (!strcmp(cmd, "stop")) {
+        if (*child) kill(*child, SIGINT);
+    } else if (!strncmp(cmd, "run\t", 4) && !*child) {
+        char *av[64];
+        int a = 0;
+        av[a++] = (char *)self;
+        for (char *t = strtok(cmd + 4, "\t"); t && a < 63; t = strtok(NULL, "\t"))
+            if (strcmp(t, "--serve")) av[a++] = t;
+        av[a] = NULL;
+        fflush(stdout);
+        if ((*child = fork()) == 0) {
+            int fd = open("/dev/null", O_RDONLY);
+            if (fd >= 0) dup2(fd, 0);
+            execv(self, av);
+            _exit(127);
+        }
+        if (*child < 0) { printf("run exited 3\n"); fflush(stdout); *child = 0; }
+    }
+}
+
+static int serve(void)
+{
+    char self[PATH_MAX], buf[8192];
+    ssize_t n = readlink("/proc/self/exe", self, sizeof self - 1);
+    if (n < 0) return perror("readlink"), 3;
+    self[n] = 0;
+    signal(SIGINT, SIG_IGN);
+    printf("serve ready\n");
+    fflush(stdout);
+    pid_t child = 0;
+    size_t len = 0;
+    for (;;) {
+        struct pollfd p = { 0, POLLIN, 0 };
+        int r = poll(&p, 1, 200);
+        int st;
+        if (child && waitpid(child, &st, WNOHANG) == child) {
+            printf("run exited %d\n", WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st));
+            fflush(stdout);
+            child = 0;
+        }
+        if (r <= 0) continue;
+        ssize_t got = read(0, buf + len, sizeof buf - 1 - len);
+        if (got <= 0) break;   // the GUI is gone
+        len += (size_t)got;
+        buf[len] = 0;
+        for (char *nl; (nl = strchr(buf, '\n'));) {
+            *nl = 0;
+            serve_cmd(buf, self, &child);
+            len -= (size_t)(nl + 1 - buf);
+            memmove(buf, nl + 1, len + 1);
+        }
+        if (len == sizeof buf - 1) len = 0;   // overlong line: drop it
+    }
+    if (child) { kill(child, SIGTERM); waitpid(child, NULL, 0); }
+    return 0;
+}
 
 #ifndef MEMTEST_NO_MAIN
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "--serve")) return serve();
     if (argc < 2) {
-        fprintf(stderr, "usage: %s <config.cfg> [--linux] [--cycles N] [--threads N] [--mem MB] [--progress] [--list]\n", argv[0]);
+        fprintf(stderr, "usage: %s <config.cfg> [--linux] [--cycles N] [--threads N] [--mem MB] [--pages 2m,4k,...] [--progress] [--list]\n", argv[0]);
         return 2;
     }
     load_cfg(argv[1]);
     int threads = 0, list_only = 0;
+    const char *pages_arg = NULL;
     for (int i = 2; i < argc; i++) {
         if (!strcmp(argv[i], "--linux")) linux_mode = 1;
         else if (!strcmp(argv[i], "--progress")) progress_lines = 1;
         else if (!strcmp(argv[i], "--list")) list_only = 1;
+        else if (i + 1 < argc && !strcmp(argv[i], "--pages")) pages_arg = argv[++i];
         else if (i + 1 < argc && !strcmp(argv[i], "--mem")) mem_override_mb = strtoul(argv[++i], NULL, 10);
         else if (i + 1 < argc && !strcmp(argv[i], "--threads")) threads = atoi(argv[++i]);
         else if (i + 1 < argc && !strcmp(argv[i], "--cycles")) C.cycles = atoi(argv[++i]);
@@ -547,6 +748,11 @@ int main(int argc, char **argv)
     if (o) { fputs("1000", o); fclose(o); }
 
     if (!C.name[0]) snprintf(C.name, sizeof C.name, "%s", argv[1]);
+    pages_init();
+    if (pages_arg && pages_parse(pages_arg)) return 2;
+    atexit(thp_restore);
+    signal(SIGTERM, on_sigint2);   // put the THP settings back when killed too
+    signal(SIGHUP, on_sigint2);
     const char *term = getenv("TERM");
     tui = !list_only && isatty(1) && term && strcmp(term, "dumb");
     if (tui) { fputs("\033[?1049h\033[?25l\033[2J", stdout); atexit(restore_screen); }
@@ -561,7 +767,23 @@ int main(int argc, char **argv)
             printf("test %2d: %s, block %d, %s\n", t, fn_name[C.test[t].func], C.test[t].block,
                    C.test[t].enable ? "enabled" : "disabled");
     }
+    if (!tui) {   // every size the kernel offers; "current" = what memtest gets without changing anything
+        char kb[16];
+        printf("page sizes:");
+        for (int i = 0; i <= nthp; i++) {
+            int k = i < nthp ? thp_kb[i] : 4;
+            printf("%s %s (%s%s)", i ? "," : "", kb_str(kb, k), page_rootless(k) ? "no root" : "root",
+                   k == (page_usable ? page_usable : 4) ? ", current" : "");
+        }
+        printf("\n");
+    }
     if (list_only) return 0;   // --list: config summary only, for the GUI
+    if (!tui) {
+        char kb[16];
+        printf("page sizes, one per cycle:");
+        for (int i = 0; i < npage; i++) printf("%s %s", i ? "," : "", kb_str(kb, page_kb[i]));
+        printf(thp_root ? " (THP sizes switched as root, restored at exit)\n" : "\n");
+    }
     signal(SIGINT, on_sigint);
     pthread_barrier_init(&bar, NULL, (unsigned)nthreads);
     pthread_t *tid = calloc(nthreads, sizeof *tid), ui;

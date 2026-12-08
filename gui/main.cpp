@@ -5,6 +5,7 @@
 #include <QtWidgets>
 #include <QSvgRenderer>
 #include <csignal>
+#include <unistd.h>
 
 namespace Theme {
 // The one place colours live: theme.qss uses them as @TOKENS, icons and log lines via c().
@@ -261,6 +262,29 @@ static QWidget *legendItem(const char *state, const char *text)
     return w;
 }
 
+// Root marker used in the Pages field: green dot = works without root, amber lock = needs root.
+static QIcon rootIcon(bool rootless)
+{
+    QIcon i = Theme::icon(rootless ? "dot" : "lock", rootless ? "SUCCESS" : "WARN");
+    i.addPixmap(i.pixmap(64, 64), QIcon::Disabled);   // keep the marker's colour on greyed-out entries
+    return i;
+}
+
+static QWidget *marker(bool rootless, const char *text, QLabel **textOut = nullptr)
+{
+    auto w = new QWidget;
+    auto h = new QHBoxLayout(w);
+    h->setContentsMargins(0, 0, 0, 0);
+    h->setSpacing(6);
+    auto i = new QLabel;
+    i->setPixmap(rootIcon(rootless).pixmap(12, 12));
+    h->addWidget(i);
+    QLabel *t = label(text, "legend");
+    h->addWidget(t);
+    if (textOut) *textOut = t;
+    return w;
+}
+
 class Window : public QWidget {
 public:
     QString memtest, result;
@@ -289,6 +313,26 @@ public:
     QGridLayout *tileGrid = new QGridLayout;
     QVector<TestTile *> tiles;
     int tileCols = 0;
+    // page sizes, from `memtest --list`: one size from the dropdown, or a rotation of the checked sizes
+    struct PageSize { int kb; bool rootless, current; QString name; };
+    QVector<PageSize> pageSizes;
+    QComboBox *pageCombo = new QComboBox;
+    QCheckBox *rotate = new QCheckBox("Rotate page sizes");
+    QVector<QCheckBox *> pageChecks;
+    QWidget *pagesBox = new QWidget, *pageChecksBox = new QWidget;
+    QGridLayout *pageGrid = new QGridLayout;
+    int pageCols = 0, lastPageIndex = 0;
+    const bool isRoot = geteuid() == 0;
+    // Root without starting the GUI as root: `pkexec memtest --serve` is started once (one password
+    // prompt) and runs every later test as root; MEMTEST_ELEVATE replaces pkexec (e.g. "sudo -n").
+    QProcess helper;
+    bool helperReady = false, helperRun = false, elevating = false;
+    QVector<std::function<void()>> pendingReverts;   // undo root-only picks if access is refused
+    QLabel *legendOkText = nullptr;
+    QWidget *legendRoot = nullptr;
+    std::function<void()> onFinished;   // selftest hook
+    bool busy() const { return proc.state() != QProcess::NotRunning || helperRun; }
+    bool elevated() const { return isRoot || helperReady; }
     QPushButton *allBtn = new QPushButton("All"), *errBtn = new QPushButton("Errors only");
     QToolButton *copyBtn = new QToolButton;
     LogView *log = new LogView;
@@ -301,6 +345,7 @@ public:
     QHash<int, double> stepEnd;   // step (-1 fill .. nseq verify) -> seconds into the cycle when all threads finished it
     int cycle = 0, lastDone = -2, steps = 0, nthr = 0, runCycles = 0;
     long totalErrors = 0, errorsAtCycle = 0, memMB = 0;
+    QString pages;   // this cycle's page size, e.g. "2 MB"
     QElapsedTimer runClock, stepClock;
     QTimer tick;
 
@@ -334,8 +379,9 @@ public:
 
         // ---- setup
         mode->addItems({ "Linux optimized", "Classic" });
-        mode->setToolTip("Linux optimized: one thread per CPU, all free memory, 2 MB pages.\n"
-                         "Classic: thread count and memory sizing of 32-bit worker processes.");
+        mode->setToolTip("Linux optimized: one thread per CPU, all free memory, page size rotating per cycle\n"
+                         "(2 MB and 4 KB; every mTHP size when memtest runs as root).\n"
+                         "Classic: thread count and memory sizing of 32-bit worker processes, 4 KB pages.");
         cfg->setToolTip("Test configuration");
         cfg->setAccessibleName("Config");
         mode->setAccessibleName("Mode");
@@ -353,6 +399,37 @@ public:
         cfgField = field("Config", cfgRow);
         modeField = field("Mode", mode);
         cycField = field("Cycles", cycles);
+
+        // ---- pages: dropdown (preset to the current size) + optional rotation checkboxes
+        pageCombo->setAccessibleName("Page size");
+        pageCombo->setToolTip("Page size of the test memory");
+        pageCombo->setMinimumSize(200, 44);
+        pageCombo->setIconSize(QSize(12, 12));
+        rotate->setToolTip("Use the checked sizes in turn, one per cycle, in the order shown");
+        auto pr = new QWidget;
+        auto ph2 = new QHBoxLayout(pr);
+        ph2->setContentsMargins(0, 0, 0, 0);
+        ph2->setSpacing(16);
+        ph2->addWidget(pageCombo);
+        ph2->addWidget(rotate);
+        ph2->addStretch();
+        ph2->addWidget(marker(true, "no root", &legendOkText));
+        ph2->addWidget(legendRoot = marker(false, "needs root"));
+        pageGrid->setContentsMargins(0, 2, 0, 0);
+        pageGrid->setHorizontalSpacing(20);
+        pageGrid->setVerticalSpacing(10);
+        pageChecksBox->setLayout(pageGrid);
+        pageChecksBox->hide();
+        auto pv = new QVBoxLayout(pagesBox);
+        pv->setContentsMargins(0, 0, 0, 0);
+        pv->setSpacing(12);
+        pv->addWidget(field("Pages", pr));
+        pv->addWidget(pageChecksBox);
+        connect(rotate, &QCheckBox::toggled, this, [this](bool on) {
+            pageChecksBox->setVisible(on);
+            pageCombo->setEnabled(!on);
+            updateStart();
+        });
         cycles->setMinimumWidth(132);
         setupGrid->setHorizontalSpacing(12);
         setupGrid->setVerticalSpacing(12);
@@ -493,7 +570,41 @@ public:
             cfg->setCurrentIndex(cfg->count() - 1);
         });
         connect(cfg, &QComboBox::currentIndexChanged, this, [this] { loadTests(); });
-        connect(start, &QPushButton::clicked, this, [this] { proc.state() == QProcess::NotRunning ? run() : stop(); });
+        connect(start, &QPushButton::clicked, this, [this] { busy() ? stop() : run(); });
+        connect(pageCombo, &QComboBox::currentIndexChanged, this, [this](int i) {
+            if (i < 0 || i >= pageSizes.size()) return;
+            const int prev = lastPageIndex;
+            lastPageIndex = i;
+            if (!pageSizes[i].rootless && !elevated())
+                requestRoot([this, prev] {
+                    QSignalBlocker b(pageCombo);
+                    pageCombo->setCurrentIndex(prev);
+                    lastPageIndex = prev;
+                });
+        });
+        helper.setProcessChannelMode(QProcess::MergedChannels);
+        connect(&helper, &QProcess::readyReadStandardOutput, this, [this] {
+            while (helper.canReadLine()) {
+                const QString l = QString::fromLocal8Bit(helper.readLine()).trimmed();
+                if (l == "serve ready") {
+                    helperReady = true;
+                    elevating = false;
+                    pendingReverts.clear();
+                    log->add("INFO", "Root access granted · every page size is available");
+                    updateMarkers();
+                    updateStart();
+                } else if (l.startsWith("run exited ")) {
+                    helperRun = false;
+                    finished(l.mid(11).toInt(), QProcess::NormalExit);
+                } else if (helperRun)
+                    line(l);
+            }
+            refresh();
+        });
+        connect(&helper, &QProcess::finished, this, [this](int code, QProcess::ExitStatus) { helperGone(code); });
+        connect(&helper, &QProcess::errorOccurred, this, [this](QProcess::ProcessError e) {
+            if (e == QProcess::FailedToStart) helperGone(-1);
+        });
         connect(mode, &QComboBox::currentIndexChanged, this, [this] { refresh(); });
         connect(allBtn, &QPushButton::toggled, this, [this](bool on) { log->setErrorsOnly(!on); });
         connect(copyBtn, &QToolButton::clicked, this, [this] { QGuiApplication::clipboard()->setText(log->text()); });
@@ -534,7 +645,7 @@ public:
             else log->add("ERROR", "Could not read config " + cfg->currentText() + ": " + p.readAllStandardError().trimmed());
         }
         setTiles(enabled.size());
-        start->setEnabled(!memtest.isEmpty() && !enabled.isEmpty());
+        updateStart();
         refresh();
     }
 
@@ -545,6 +656,7 @@ public:
     {
         QStringList args{ cfg->currentData().toString(), "--cycles", QString::number(cycles->v), "--progress" };
         if (mode->currentIndex() == 0) args << "--linux";
+        if (QString pg = pagesArg(); !pg.isEmpty()) args << "--pages" << pg;
         args << extraArgs;
         clearConfig();   // the run prints the config again
         thrStep.clear();
@@ -554,22 +666,28 @@ public:
         cycle = nthr = 0;
         lastDone = -2;
         totalErrors = errorsAtCycle = memMB = 0;
+        pages.clear();
         std::fill(std::begin(errNow), std::end(errNow), 0);
         std::fill(std::begin(errAtCycle), std::end(errAtCycle), 0);
         runCycles = cycles->v;
         log->add("INFO", QString("Loaded config %1 · %2").arg(cfg->currentText(), mode->currentText()));
         log->add("INFO", QString("Loaded %1 tests · %2").arg(tiles.size()).arg(runCycles ? QString("%1 cycles").arg(runCycles) : "endless cycles"));
-        proc.start(memtest, args);
+        if (helperReady && !isRoot) {   // run as root through the helper
+            helper.write(("run\t" + args.join('\t') + "\n").toLocal8Bit());
+            helperRun = true;
+        } else
+            proc.start(memtest, args);
         runClock.start();
         stepClock.start();
         tick.start(1000);
-        for (QWidget *w : std::initializer_list<QWidget *>{ cfg, open, mode, cycles }) w->setEnabled(false);
+        for (QWidget *w : std::initializer_list<QWidget *>{ cfg, open, mode, cycles, pagesBox }) w->setEnabled(false);
         refresh();
     }
 
     void stop()
     {
-        ::kill((pid_t)proc.processId(), SIGINT);   // memtest finishes the current block, then prints its summary
+        if (helperRun) helper.write("stop\n");
+        else ::kill((pid_t)proc.processId(), SIGINT);   // memtest finishes the current block, then prints its summary
         start->setEnabled(false);
         start->setText("Stopping…");
         log->add("INFO", "Stopping after the current block…");
@@ -587,8 +705,9 @@ public:
         } else if (result == "STOPPED") log->add("INFO", "Stopped by user · " + tail);
         else if (result == "CRASHED") log->add("ERROR", "memtest exited unexpectedly · " + tail);
         else log->add("ERROR", "Test failed · " + tail);
-        start->setEnabled(true);
-        for (QWidget *w : std::initializer_list<QWidget *>{ cfg, open, mode, cycles }) w->setEnabled(true);
+        for (QWidget *w : std::initializer_list<QWidget *>{ cfg, open, mode, cycles, pagesBox }) w->setEnabled(true);
+        updateStart();
+        if (onFinished) onFinished();
         refresh();
     }
 
@@ -605,6 +724,16 @@ public:
             for (int t = 0; t < v.size() && t < 16; t++) errNow[t] = qMax(errNow[t], v[t].toLong());
         } else if (is(R"(, (\d+) steps per cycle)")) {
             steps = m.captured(1).toInt();
+        } else if (is(R"(^page sizes: (.*)$)")) {
+            if (pageSizes.isEmpty()) {
+                auto it = QRegularExpression(R"((\d+) ([KM]B) \((no root|root)(, current)?\))").globalMatch(m.captured(1));
+                while (it.hasNext()) {
+                    auto x = it.next();
+                    int kb = x.captured(1).toInt() * (x.captured(2) == "MB" ? 1024 : 1);
+                    pageSizes << PageSize{ kb, x.captured(3) == "no root", !x.captured(4).isEmpty(), x.captured(1) + " " + x.captured(2) };
+                }
+                buildPages();
+            }
         } else if (is(R"(^sequence:(.*)$)")) {
             for (const QString &x : m.captured(1).split(' ', Qt::SkipEmptyParts)) seq << x.toInt();
         } else if (is(R"(^test +(\d+): (\w+), block (-?\d+), (\w+)$)")) {
@@ -640,8 +769,9 @@ public:
             QString w = m.captured(1);
             if (w.contains("mlock")) w += " · fix once: run `cmake --build build --target cap`";
             log->add("WARN", w);
-        } else if (l.contains("on 2 MB pages")) {
-            if (cycle == 1) log->add("INFO", "Memory " + l);
+        } else if (is(R"(^pages: (\d+ [KM]B)(.*)$)")) {
+            pages = m.captured(1);
+            log->add("INFO", QString("Cycle %1 · %2 pages%3").arg(cycle).arg(pages, m.captured(2)));
         } else if (is(R"(^\*\*\* ERROR [\d:]+\s+(test (\d+), cycle \d+, thread (\d+),.*)$)")) {
             log->add("ERROR", m.captured(1));
             totalErrors++;
@@ -653,6 +783,101 @@ public:
         } else if (!l.isEmpty() && !l.startsWith("memtest (")) {
             log->add("INFO", l);   // config warnings and anything unexpected
         }
+    }
+
+    // ---------------------------------------------------------------- page sizes
+    void buildPages()
+    {
+        {
+            QSignalBlocker b(pageCombo);
+            for (const PageSize &p : pageSizes) {
+                pageCombo->addItem(p.name + (p.current ? "  (current)" : ""), p.kb);
+                if (p.current) pageCombo->setCurrentIndex(lastPageIndex = pageCombo->count() - 1);
+                auto c = new QCheckBox(p.name);
+                c->setIconSize(QSize(12, 12));
+                c->setChecked(p.rootless);
+                c->setProperty("kb", p.kb);
+                connect(c, &QCheckBox::toggled, this, [this, c, rootless = p.rootless](bool on) {
+                    if (on && !rootless && !elevated())
+                        requestRoot([c] {
+                            QSignalBlocker b(c);
+                            c->setChecked(false);
+                        });
+                    updateStart();
+                });
+                pageChecks << c;
+            }
+        }
+        updateMarkers();
+        pageCols = 0;
+        relayout();
+    }
+
+    // Green dot = usable now; amber lock = needs root (asked for when picked). All green once root.
+    void updateMarkers()
+    {
+        for (int i = 0; i < pageSizes.size() && i < pageChecks.size(); i++) {
+            const bool ok = pageSizes[i].rootless || elevated();
+            const QString tip = pageSizes[i].rootless ? "Works without root"
+                              : ok ? "Runs as root: memtest switches the system THP setting for this size during its cycles, restored at exit"
+                                   : "Needs root: you will be asked for your password";
+            pageCombo->setItemIcon(i, rootIcon(ok));
+            pageCombo->setItemData(i, tip, Qt::ToolTipRole);
+            pageChecks[i]->setIcon(rootIcon(ok));
+            pageChecks[i]->setToolTip(tip);
+        }
+        if (legendRoot) legendRoot->setVisible(!elevated());
+        if (legendOkText) legendOkText->setText(isRoot ? "running as root" : helperReady ? "root access granted" : "no root");
+    }
+
+    // Ask once for root (pkexec password dialog); `revert` undoes the pick if access is refused.
+    void requestRoot(std::function<void()> revert)
+    {
+        pendingReverts << revert;
+        if (elevating) return;
+        elevating = true;
+        updateStart();
+        log->add("INFO", "Asking for root access to switch page sizes…");
+        QStringList cmd = QProcess::splitCommand(qEnvironmentVariable("MEMTEST_ELEVATE", "pkexec"));
+        const QString prog = cmd.takeFirst();
+        helper.start(prog, cmd << memtest << "--serve");
+    }
+
+    void helperGone(int code)
+    {
+        const bool wasReady = helperReady;
+        helperReady = elevating = false;
+        if (helperRun) {
+            helperRun = false;
+            finished(code, QProcess::CrashExit);
+        }
+        if (!wasReady) {
+            for (auto &r : pendingReverts) r();
+            log->add("WARN", code == -1 ? "Root access unavailable: could not start " + helper.program()
+                                        : "Root access not granted · root-only page sizes stay locked");
+        } else
+            log->add("WARN", "Root helper exited · root-only page sizes need your password again");
+        pendingReverts.clear();
+        updateMarkers();
+        updateStart();
+    }
+
+    QString pagesArg() const   // value for --pages; empty = let memtest decide
+    {
+        QStringList kb;
+        if (rotate->isChecked()) {
+            for (QCheckBox *c : pageChecks) if (c->isChecked()) kb << c->property("kb").toString() + "k";
+        } else if (pageCombo->count())
+            kb << pageCombo->currentData().toString() + "k";
+        return kb.join(',');
+    }
+
+    void updateStart()
+    {
+        if (busy()) return;
+        const bool sizes = !rotate->isChecked() || !pagesArg().isEmpty();
+        start->setEnabled(!memtest.isEmpty() && !enabled.isEmpty() && sizes && !elevating);
+        start->setToolTip(sizes ? "" : "Check at least one page size to rotate");
     }
 
     // ---------------------------------------------------------------- view
@@ -675,13 +900,14 @@ public:
     {
         const int w = width();
         const bool wide = w >= 1000;
-        for (QWidget *f : { cfgField, modeField, cycField, (QWidget *)start }) setupGrid->removeWidget(f);
+        for (QWidget *f : { cfgField, modeField, cycField, (QWidget *)start, pagesBox }) setupGrid->removeWidget(f);
         for (int i = 0; i < 4; i++) setupGrid->setColumnStretch(i, 0);
         if (wide) {
             setupGrid->addWidget(cfgField, 0, 0);
             setupGrid->addWidget(modeField, 0, 1);
             setupGrid->addWidget(cycField, 0, 2);
             setupGrid->addWidget(start, 0, 3, Qt::AlignBottom);
+            setupGrid->addWidget(pagesBox, 1, 0, 1, 4);
             setupGrid->setColumnStretch(0, 5);
             setupGrid->setColumnStretch(1, 2);
         } else {
@@ -689,7 +915,15 @@ public:
             setupGrid->addWidget(modeField, 1, 0);
             setupGrid->addWidget(cycField, 1, 1);
             setupGrid->addWidget(start, 1, 2, Qt::AlignBottom);
+            setupGrid->addWidget(pagesBox, 2, 0, 1, 3);
             setupGrid->setColumnStretch(0, 1);
+        }
+        int pc = w >= 1000 ? 9 : w >= 520 ? 5 : 3;   // page-size checkboxes per row
+        if (pc != pageCols) {
+            pageCols = pc;
+            for (QCheckBox *c : pageChecks) pageGrid->removeWidget(c);
+            for (int i = 0; i <= 9; i++) pageGrid->setColumnStretch(i, i == pc ? 1 : 0);
+            for (int i = 0; i < pageChecks.size(); i++) pageGrid->addWidget(pageChecks[i], i / pc, i % pc);
         }
         statusRow->setDirection(w >= 900 ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
         int cols = w >= 1000 ? 8 : w >= 520 ? 4 : 2;
@@ -703,7 +937,7 @@ public:
 
     void refresh()
     {
-        const bool running = proc.state() != QProcess::NotRunning, started = running || !result.isEmpty();
+        const bool running = busy(), started = running || !result.isEmpty();
         const bool inCycle = started && cycle > 0, passedAll = result == "PASSED";
         const qint64 ms = started ? runClock.elapsed() : 0;
         const int cur = lastDone + 1;   // the step not yet finished by every thread
@@ -792,7 +1026,7 @@ public:
         else segments->set(qMax(cycle, 1), qMax(cycle - 1, 0), running ? cycle - 1 : -1);
         elapsed->setText(started ? hms(ms) : "—");
         remaining->setText(running && runCycles && f > 0.01 ? "≈ " + hms(qint64(ms * (1 - f) / f)) : "—");
-        memory->setText(memMB ? QString("%1 GB").arg(memMB / 1024.0, 0, 'f', 1) : "—");
+        memory->setText(!memMB ? "—" : QString("%1 GB%2").arg(memMB / 1024.0, 0, 'f', 1).arg(pages.isEmpty() ? "" : " · " + pages + " pages"));
 
         // errors card
         errCount->setText(QString::number(totalErrors));
@@ -803,12 +1037,26 @@ public:
                          : running ? "No errors detected so far" : "No errors detected");
     }
 
+    ~Window() override
+    {
+        if (helper.state() != QProcess::NotRunning) {   // a root process can't be killed from here: close its stdin
+            helper.closeWriteChannel();
+            helper.waitForFinished(10000);
+        }
+    }
+
     void closeEvent(QCloseEvent *e) override
     {
-        if (proc.state() == QProcess::NotRunning) return e->accept();
-        if (QMessageBox::question(this, "Test running", "Stop the memory test and quit?") != QMessageBox::Yes) return e->ignore();
-        proc.kill();   // the test only holds its own memory; the kernel frees it
-        proc.waitForFinished(3000);
+        if (busy() && QMessageBox::question(this, "Test running", "Stop the memory test and quit?") != QMessageBox::Yes)
+            return e->ignore();
+        if (proc.state() != QProcess::NotRunning) {
+            proc.kill();   // the test only holds its own memory; the kernel frees it
+            proc.waitForFinished(3000);
+        }
+        if (helper.state() != QProcess::NotRunning) {   // closing its stdin stops the run (THP settings restored)
+            helper.closeWriteChannel();
+            helper.waitForFinished(10000);
+        }
         e->accept();
     }
 };
@@ -833,24 +1081,38 @@ int main(int argc, char **argv)
         auto shot = [&w, dir](const char *name) {
             if (!w.grab().save(dir.filePath(name))) printf("screenshot failed: %s\n", name);
         };
-        QTimer::singleShot(500, &w, [&w, shot] {
+        w.resize(1280, 1100);
+        const bool rootTest = qEnvironmentVariableIsSet("MEMTEST_ELEVATE");
+        QTimer::singleShot(500, &w, [&w, shot, rootTest] {
             shot("idle.png");
-            w.run();
+            w.rotate->setChecked(true);   // rotate the rootless sizes (2 MB, 4 KB)
+            shot("idle-rotate.png");
+            if (rootTest) w.pageChecks[1]->setChecked(true);   // 1 MB: needs root, so this asks for it
+            auto go = new QTimer(&w);
+            QObject::connect(go, &QTimer::timeout, &w, [&w, go, shot, rootTest] {
+                if (rootTest && !w.helperReady) return;   // wait for the root helper
+                go->stop();
+                if (rootTest) shot("idle-root.png");
+                w.run();
+            });
+            go->start(200);
         });
         auto poll = new QTimer(&w);
         QObject::connect(poll, &QTimer::timeout, &w, [&w, shot, poll] {   // mid-cycle 2: some passed, one running
             if (w.cycle == 2 && w.lastDone >= 8) { w.refresh(); shot("running.png"); poll->stop(); }
         });
         poll->start(100);
-        QObject::connect(&w.proc, &QProcess::finished, &w, [&w, &app, shot] {
-            QTimer::singleShot(300, &w, [&w, &app, shot] {
+        w.onFinished = [&w, &app, shot, rootTest] {
+            QTimer::singleShot(300, &w, [&w, &app, shot, rootTest] {
                 shot("done.png");
                 int passed = 0, off = 0;
                 for (TestTile *t : w.tiles) { passed += t->status->text() == "Passed"; off += t->property("state") == "off"; }
                 w.resize(820, 1700);
-                QTimer::singleShot(400, &w, [&w, &app, shot, passed, off] {
+                QTimer::singleShot(400, &w, [&w, &app, shot, passed, off, rootTest] {
                     shot("narrow.png");
                     bool ok = w.result == "PASSED" && w.cycle == 3 && w.tiles.size() == 16 && passed + off == 16 &&
+                              w.log->text().contains("4 KB pages") && w.pageSizes.size() > 1 &&
+                              (!rootTest || w.log->text().contains("Cycle 2 · 1 MB pages (100% of memory)")) &&
                               w.log->text().contains("Test passed") && w.pct->text() == "100%";
                     printf("selftest %s: result %s, cycle %d, %d tests (%d passed, %d not run), pct %s\n", ok ? "ok" : "FAILED",
                            qPrintable(w.result), w.cycle, int(w.tiles.size()), passed, off, qPrintable(w.pct->text()));
@@ -864,7 +1126,7 @@ int main(int argc, char **argv)
                     app.exit(ok ? 0 : 1);
                 });
             });
-        });
+        };
     }
     return app.exec();
 }

@@ -10,8 +10,10 @@ A multi-threaded **RAM stability tester for Linux**, with a terminal UI and a mo
 ## ✨ Features
 
 - 🔁 Config-driven test sequences (`configs/*.cfg`), run for N cycles or endlessly
-- 🐧 **Linux optimized** mode: one thread per CPU, all free memory, locked, on 2 MB pages
-- 🏛️ **Classic** mode: thread count and memory sizing of 32-bit worker processes
+- 🐧 **Linux optimized** mode: one thread per CPU, all free memory, locked
+- 📐 Page size rotates every cycle: 2 MB ↔ 4 KB, and as root every mTHP size too
+  (2 MB → 4 KB → 1 MB → … → 16 KB; THP settings are switched per cycle and restored at exit)
+- 🏛️ **Classic** mode: thread count and memory sizing of 32-bit worker processes, 4 KB pages
 - 🖥️ Live terminal view, or a Qt6 GUI with per-test progress, errors and log
 - 🚨 Every error reports the test, cycle, thread, offset and flipped bits
 
@@ -56,6 +58,12 @@ cmake --build build --target cap   # once per rebuild: lets memtest lock memory 
 
 Pick a config, a mode and the number of cycles, then press **Start test**. 🟢
 
+**Pages** sets the page size of the test memory (preset to what your kernel uses now). Tick
+**Rotate page sizes** to test several, one per cycle. 🟢 = works without root, 🔒 = needs root.
+Picking a 🔒 size asks for your password once (via `pkexec`); after that every size is 🟢 and
+tests run as root until you close the app. Root is needed because mTHP sizes can only be picked
+by switching the system's THP settings, which memtest restores at exit.
+
 **Terminal**
 
 ```sh
@@ -68,7 +76,11 @@ Pick a config, a mode and the number of cycles, then press **Start test**. 🟢
 | `--cycles N` | number of cycles, `0` = endless |
 | `--threads N` | override the thread count |
 | `--mem MB` | test this much memory instead of the free memory (rounded up per thread) |
-| `--list` | print the config's tests and exit |
+| `--pages 2m,4k,…` | page sizes to use, one per cycle (default: 2 MB ↔ 4 KB, every size as root) |
+| `--list` | print the config's tests and the available page sizes, then exit |
+
+To cover all 9 page sizes, run as root with at least 9 cycles:
+`sudo ./build/memtest "configs/Absolut @ anta777.cfg" --linux --cycles 9`
 
 Press `Ctrl+C` once to stop after the current block, twice to quit at once.
 Exit code `0` = passed ✅, `1` = errors found ❌, `130` = stopped.
