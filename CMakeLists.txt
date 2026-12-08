@@ -8,7 +8,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_CXX_STANDARD 17)
 
 option(MEMTEST_BUILD_GUI "Build the Qt6 GUI (memtest-gui)" ON)
-set(MEMTEST_CONFIG_DIR "${CMAKE_SOURCE_DIR}/configs" CACHE PATH "Where memtest-gui looks for configs (packages: the installed copy)")
+set(MEMTEST_CONFIG_DIR "${CMAKE_SOURCE_DIR}/configs" CACHE STRING "Where memtest-gui looks for configs; relative = next to the binary (release tarballs)")
 include(GNUInstallDirs)
 
 find_package(Threads REQUIRED)

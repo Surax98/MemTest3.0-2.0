@@ -23,11 +23,20 @@ A multi-threaded **RAM stability tester for Linux**, with a terminal UI and a mo
 ## 📥 Install (Arch Linux)
 
 ```sh
-yay -S memtest-git        # or any AUR helper; the PKGBUILD lives in aur/
+yay -S memtest1.0+4.0     # or any AUR helper; the PKGBUILD lives in aur/
 ```
 
 The package installs `memtest`, `memtest-gui` (with a desktop entry) and the configs, and allows
 `memtest` to lock memory without root.
+
+## ⬇️ Download (any Linux x86-64)
+
+Grab `memtest-<version>-linux-x86_64.tar.gz` from the **Releases** page, unpack it, and run `./memtest-gui`.
+It needs glibc ≥ 2.39 and Qt6 ≥ 6.4 (`qt6-base` + `qt6-svg`) installed. Once per download:
+
+```sh
+sudo setcap cap_ipc_lock+ep memtest   # lets memtest lock memory without root
+```
 
 ## 🔨 Build
 

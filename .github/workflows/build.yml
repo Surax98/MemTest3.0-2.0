@@ -1,0 +1,49 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']          # a v* tag also publishes a GitHub release
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  linux:
+    # Windows is not built: the engine is POSIX/Linux-only (mmap/mlock, pthread barriers, /proc).
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write     # needed to create the release
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install dependencies
+        run: sudo apt-get update && sudo apt-get install -y cmake qt6-base-dev qt6-svg-dev libgl-dev
+
+      - name: Build
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DMEMTEST_CONFIG_DIR=configs
+          cmake --build build -j
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Package
+        run: |
+          name=memtest-${{ github.ref_type == 'tag' && github.ref_name || 'dev' }}-linux-x86_64
+          mkdir -p "$name/licenses"
+          cp build/memtest build/memtest-gui README.md "$name/"
+          cp -r configs "$name/"
+          cp gui/resources/fonts/*-OFL.txt "$name/licenses/"
+          tar czf "$name.tar.gz" "$name"
+          echo "ARCHIVE=$name.tar.gz" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: memtest-linux-x86_64
+          path: ${{ env.ARCHIVE }}
+
+      - name: Release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" "$ARCHIVE" --title "MemTest1.0+4.0 $GITHUB_REF_NAME" --generate-notes
