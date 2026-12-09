@@ -322,12 +322,54 @@ static void run_item(int step, uint8_t *w, size_t wsz, int th, uint8_t *base)
     else run_step(C.seq[step], w, wsz, th, base);
 }
 
+// Progress model: the bytes one thread sweeps in a step (every write pass, verify round and mirror round over a
+// block; the kernels count the same sweeps into mt_swept). Mirrors run_step / run_item block by block.
+static double block_sweeps(int t)
+{
+    if (t < 0 || t >= C.tests || !C.test[t].enable) return 0;
+    const test_cfg *T = &C.test[t];
+    const double r = refresh_on(), n = mt_repeats(&T->t, &C.g);
+    if (T->func == F_MIRROR || T->func == F_MIRROR128) return r ? n + 1 : 0;   // the mirror, then the refresh check
+    const double k = T->func == F_SIMPLE ? 4 * (1 + n) : T->func == F_REFRESH ? 1 : 0;
+    return r + (t ? k + r : 0);   // refresh check, the test, refill
+}
+
+static double step_cost(int step, size_t wsz)
+{
+    if (step < 0 || step == C.nseq) return refresh_on() ? (double)wsz : 0;   // fill / final verify
+    const int t = C.seq[step];
+    const double per = block_sweeps(t);
+    if (!per) return 0;
+    size_t blk = block_bytes(&C.test[t], wsz), rem = wsz;
+    double cost = 0;
+    if (!blk) return 0;
+    do {
+        if (linux_mode && rem < 2 * blk) blk = rem;
+        cost += per * (double)blk;
+        rem -= blk;
+    } while (rem >= blk);
+    return cost;
+}
+
 // ---------------------------------------------------------------- shared runner state
 static int nthreads;
 static size_t mem_override_mb;
 static pthread_barrier_t bar;
 static int cont = 1;
 static atomic_int last_done = -2, *thr_step;   // last step all threads finished; step each thread is on
+static atomic_ulong *thr_swept;                 // bytes swept by each thread in its current step (kernels count them)
+static _Atomic double step_total[34];          // bytes one thread sweeps per step, index step + 1
+static atomic_long step_us[34];                 // thread-microseconds spent per step this cycle
+static int progress_lines;
+static void print_weights(const char *kind, int measured)
+{
+    char b[1024];
+    int n = snprintf(b, sizeof b, "weights %s", kind);
+    for (int s = 0; s <= C.nseq + 1 && n < (int)sizeof b - 16; s++)
+        n += snprintf(b + n, sizeof b - n, " %.3f", measured ? step_us[s] / 1e6 : step_total[s] / 1048576);
+    puts(b);
+    fflush(stdout);
+}
 
 static void progress(int s)
 {
@@ -346,8 +388,13 @@ static void progress(int s)
 // Barrier where one thread decides whether to run another cycle; all threads see the same answer.
 static int next_cycle(int cycle)
 {
-    if (pthread_barrier_wait(&bar) == PTHREAD_BARRIER_SERIAL_THREAD)
+    if (pthread_barrier_wait(&bar) == PTHREAD_BARRIER_SERIAL_THREAD) {
         cont = !stop && !(C.cycles && cycle >= C.cycles);
+        if (cont) {   // before the next "cycle" line, so no stale step of this cycle is reported after it
+            if (progress_lines && !tui) print_weights("measured", 1);   // a whole cycle ran: real step durations
+            for (int i = 0; i < nthreads; i++) { thr_step[i] = -2; thr_swept[i] = 0; }
+        }
+    }
     pthread_barrier_wait(&bar);
     return cont;
 }
@@ -595,6 +642,7 @@ static void size_cycle(int cycle)
 static void *worker(void *arg)
 {
     int th = (int)(intptr_t)arg;
+    mt_swept = &thr_swept[th];
     for (int cycle = 1;; cycle++) {
         if (th == 0) {
             if (cycle > 1) prev_cycle = now() - t_cycle;
@@ -603,7 +651,10 @@ static void *worker(void *arg)
             last_done = -2;
             size_cycle(cycle);
             nr_base = pages_cycle(cycle);
-            for (int i = 0; i < 34; i++) step_done[i] = 0;
+            for (int i = 0; i < 34; i++) step_done[i] = step_us[i] = 0;
+            size_t nwin = (thr_bytes + win_bytes - 1) / win_bytes;
+            for (int s = -1; s <= C.nseq; s++) step_total[s + 1] = (double)nwin * step_cost(s, win_bytes);
+            if (cycle == 1 && progress_lines && !tui) print_weights("model", 0);
         }
         thr_step[th] = -2;
         pthread_barrier_wait(&bar);
@@ -639,8 +690,11 @@ static void *worker(void *arg)
         }
         pthread_barrier_wait(&bar);
         for (int s = -1; m && s <= C.nseq && !stop; s++) {
+            thr_swept[th] = 0;   // before the step number: a reader never pairs the new step with the old count
             thr_step[th] = s;
+            double t0 = now();
             for (size_t o = 0; o < thr_bytes && !stop; o += win_bytes) run_item(s, m + o, win_bytes, th, m);
+            step_us[s + 1] += (long)((now() - t0) * 1e6);
             if (atomic_fetch_add(&step_done[s + 1], 1) == nthreads - 1) progress(s);
         }
         if (m) munmap(m, thr_bytes);
@@ -724,15 +778,23 @@ static void draw(void)
 #undef P
 }
 
-// --progress (plain mode, for the GUI): every second, the step each thread is on (-2 = allocating)
-// and the error count per test.
-static int progress_lines;
+// --progress (plain mode, for the GUI): every second, the step each thread is on (-2 = allocating), how far
+// it is into that step (per mille of the step's bytes swept), and the error count per test.
 static void print_threads(void)
 {
-    char b[4096];
-    int n = snprintf(b, sizeof b, "threads");
-    for (int i = 0; i < nthreads && n < (int)sizeof b - 8; i++) n += snprintf(b + n, sizeof b - n, " %d", (int)thr_step[i]);
+    char b[4096], d[4096];
+    int n = snprintf(b, sizeof b, "threads"), k = snprintf(d, sizeof d, "stepdone");
+    for (int i = 0; i < nthreads && n < (int)sizeof b - 8 && k < (int)sizeof d - 8; i++) {
+        int s = thr_step[i];
+        double sw = (double)thr_swept[i];
+        if (thr_step[i] != s) { s = thr_step[i]; sw = 0; }   // moved on meanwhile: the count belongs to the new step
+        double tot = s >= -1 ? step_total[s + 1] : 0;
+        int pm = s < -1 ? 0 : tot <= 0 ? 1000 : sw >= tot ? 1000 : (int)(sw * 1000 / tot);
+        n += snprintf(b + n, sizeof b - n, " %d", s);
+        k += snprintf(d + k, sizeof d - k, " %d", pm);
+    }
     puts(b);
+    puts(d);
     n = snprintf(b, sizeof b, "errors");   // errors so far per test, all cycles (not capped like the ERROR lines)
     for (int t = 0; t < C.tests; t++) n += snprintf(b + n, sizeof b - n, " %ld", (long)errs[t]);
     puts(b);
@@ -991,6 +1053,7 @@ int main(int argc, char **argv)
     pthread_barrier_init(&bar, NULL, (unsigned)nthreads);
     pthread_t *tid = calloc(nthreads, sizeof *tid), ui;
     thr_step = calloc(nthreads, sizeof *thr_step);
+    thr_swept = calloc(nthreads, sizeof *thr_swept);
     for (int i = 0; i < nthreads; i++) thr_step[i] = -2;
     long ce0 = 0, ue0 = 0;
     int edac = edac_counts(&ce0, &ue0);

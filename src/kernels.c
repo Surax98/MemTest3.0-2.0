@@ -72,6 +72,15 @@ static uint32_t repeats(const mt_test *t, const mt_global *g)
     return (int32_t)r > 0 ? r : 1;
 }
 
+_Thread_local atomic_ulong *mt_swept;
+uint32_t mt_repeats(const mt_test *t, const mt_global *g) { return repeats(t, g); }
+
+// Only the owning thread writes its counter: a relaxed load + store, no locked instruction.
+static void swept(size_t n)
+{
+    if (mt_swept) atomic_store_explicit(mt_swept, atomic_load_explicit(mt_swept, memory_order_relaxed) + n, memory_order_relaxed);
+}
+
 static int has_err(__m128i e) { return _mm_movemask_epi8(_mm_cmpeq_epi8(e, _mm_setzero_si128())) != 0xffff; }
 
 // Error path only: note a bad 16-byte lane.
@@ -155,8 +164,10 @@ int mt_simple(uint8_t *base, size_t size, const mt_test *t, const mt_global *g, 
                 p += gap;
             } while (p < end);
         }
+        swept(size);
         for (uint32_t r = reads; r >= 1; r--) {           // verify, `reads` times
             __m128i e = simple_verify(base, end, seed, t, g, chunk, lanes, groups, tail, gap, pf, NULL);
+            swept(size);
             if (has_err(e)) {
                 *err = e;
                 if (loc) {   // replay this round to find the bad lanes
@@ -183,6 +194,7 @@ int mt_refresh_fill(uint8_t *base, size_t size, const mt_global *g)
         }
         ST(p, x[0]); p += 16;
     }
+    swept(size);
     return 1;
 }
 
@@ -207,6 +219,7 @@ int mt_refresh_verify(uint8_t *base, size_t size, const mt_global *g, __m128i *e
 {
     if (size < 0x1000) return 0;
     __m128i e = refresh_scan(base, size, g, NULL);
+    swept(size);
     if (!has_err(e)) return 1;
     *err = e;
     if (loc) {   // re-read the range to find the bad lanes
@@ -264,6 +277,7 @@ int mt_mirror(uint8_t *base, size_t size, const mt_test *t, const mt_global *g)
                 ST(a, x7); ST(a + 16, x6); ST(a + 32, x5); ST(a + 48, x4);
             }
         }
+        swept(size);
     }
     return 1;
 }
@@ -288,7 +302,7 @@ int mt_mirror128(uint8_t *base, size_t size, const mt_test *t, const mt_global *
         if ((int32_t)gap >= (int32_t)(size >> 2)) gap = (uint32_t)(size >> 2);
     }
     uint32_t stride = gap + 128, lanes = stride / 128, pf = stride << 3;
-    for (uint32_t r = repeats(t, g); r >= 1; r--)
+    for (uint32_t r = repeats(t, g); r >= 1; r--) {
         for (uint32_t k = lanes; k >= 1; k--) {
             uint8_t *a = base + (size_t)(k - 1) * 128, *b = end - (size_t)(k - 1) * 128;
             do {
@@ -300,5 +314,7 @@ int mt_mirror128(uint8_t *base, size_t size, const mt_test *t, const mt_global *
                 b -= stride;
             } while (a < end);
         }
+        swept(size);
+    }
     return 1;
 }

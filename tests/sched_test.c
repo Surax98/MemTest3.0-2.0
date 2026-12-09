@@ -31,6 +31,17 @@ int main(int argc, char **argv)
     C.g.main_time = 1;
     size_t n = 64u << 20;
     uint8_t *m = aligned_alloc(1 << 21, n);
+    // progress model: in every step the kernels sweep exactly the bytes step_cost predicts (no step ends early or late)
+    atomic_ulong sw = 0;
+    mt_swept = &sw;
+    for (int s = -1; s <= C.nseq; s++) {
+        sw = 0;
+        run_item(s, m, n, 0, m);
+        assert((double)sw == step_cost(s, n) && sw > 0);
+    }
+    mt_swept = NULL;
+    for (int t = 0; t < 16; t++) assert(errs[t] == 0);
+
     run_item(-1, m, n, 0, m);
     m[12345] ^= 4;                                         // retention error before a SimpleTest
     run_step(1, m, n, 0, m);

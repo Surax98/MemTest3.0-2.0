@@ -345,6 +345,7 @@ public:
 
     // config (from `memtest --list` or the run's own header) and run state, all from memtest output
     QVector<int> seq, thrStep;
+    QVector<double> thrDone, weights;   // share of its current step each thread has done; relative cost per step
     QVector<bool> enabled;
     QString funcs[16];
     long errNow[16] = {}, errAtCycle[16] = {};
@@ -666,6 +667,8 @@ public:
         args << extraArgs;
         clearConfig();   // the run prints the config again
         thrStep.clear();
+        thrDone.clear();
+        weights.clear();
         stepEnd.clear();
         log->reset();
         result.clear();
@@ -726,6 +729,12 @@ public:
         if (is(R"(^threads((?: -?\d+)*)$)")) {
             thrStep.clear();
             for (const QString &x : m.captured(1).split(' ', Qt::SkipEmptyParts)) thrStep << x.toInt();
+        } else if (is(R"(^stepdone((?: \d+)*)$)")) {
+            thrDone.clear();
+            for (const QString &x : m.captured(1).split(' ', Qt::SkipEmptyParts)) thrDone << x.toInt() / 1000.0;
+        } else if (is(R"(^weights (?:model|measured)((?: [\d.]+)*)$)")) {   // model at start, then each cycle's real durations
+            weights.clear();
+            for (const QString &x : m.captured(1).split(' ', Qt::SkipEmptyParts)) weights << x.toDouble();
         } else if (is(R"(^errors((?: \d+)*)$)")) {
             const QStringList v = m.captured(1).split(' ', Qt::SkipEmptyParts);
             for (int t = 0; t < v.size() && t < 16; t++) errNow[t] = qMax(errNow[t], v[t].toLong());
@@ -767,6 +776,7 @@ public:
             lastDone = -2;
             stepEnd.clear();
             thrStep.fill(-2);
+            thrDone.fill(0);
             stepClock.start();
         } else if (is(R"(^cycle \d+  step +(\d+)/(\d+) .*\s([\d.]+) s .*errors (\d+)$)")) {
             lastDone = m.captured(1).toInt() - 2;
@@ -986,21 +996,37 @@ public:
         const qint64 ms = started ? runClock.elapsed() : 0;
         const int cur = lastDone + 1;   // the step not yet finished by every thread
 
-        // overall progress: average of the threads' position in the cycle, across all cycles
-        double cyc = 0;
-        if (!thrStep.isEmpty() && steps) {
-            for (int s : thrStep) cyc += qBound(0.0, (s + 1.0) / steps, 1.0);
-            cyc /= thrStep.size();
-        } else if (steps)
-            cyc = (lastDone + 2.0) / steps;
-        if (passedAll) cyc = 1;
-        double f = !cycle ? 0 : runCycles ? (cycle - 1 + cyc) / runCycles : cyc;
+        // Progress is work done, not steps passed: each step weighs what it costs (memtest's `weights`: bytes swept
+        // in cycle 1, measured durations after), and each thread reports how far it is into its step (`stepdone`).
+        // Threads hold equal memory, so the mean over threads is the share of the cycle's work done.
+        auto weight = [&](int s) { return weights.size() == steps && steps ? weights[s + 1] : 1.0; };
+        auto stepPart = [&](int s) {   // share of step s done by all threads together
+            if (passedAll || s <= lastDone) return 1.0;
+            if (thrStep.isEmpty()) return 0.0;
+            double sum = 0;
+            for (int i = 0; i < thrStep.size(); i++)
+                sum += thrStep[i] > s ? 1.0 : thrStep[i] == s && i < thrDone.size() ? thrDone[i] : 0.0;
+            return sum / thrStep.size();
+        };
+        auto share = [&](const QVector<int> &runs) {   // weighted share of these steps done
+            double w = 0, d = 0;
+            for (int s : runs) { w += weight(s); d += weight(s) * stepPart(s); }
+            if (w > 0) return d / w;
+            for (int s : runs) d += stepPart(s);
+            return runs.isEmpty() ? 0.0 : d / runs.size();
+        };
+        QVector<int> all;
+        for (int s = -1; s < steps - 1; s++) all << s;
+        double cyc = inCycle ? share(all) : 0;
+        double f = !cycle ? 0 : runCycles ? (cycle - 1 + cyc) / runCycles : cyc;   // endless: this cycle
 
-        // tests: each runs at the sequence positions where it appears (Test 0 = fill + final verify)
+        // tests: each runs at the sequence positions where it appears. Test 0 (RefreshStable) checks and refills
+        // the background around every block of every step, so its tile spans the whole cycle.
         int passed = 0, used = 0;
         for (int t = 0; t < tiles.size(); t++) {
             QVector<int> runs;
-            for (int s = -1; s <= seq.size(); s++) if (testOf(s) == t) runs << s;
+            if (t == 0) runs = all;
+            else for (int s = 0; s < seq.size(); s++) if (seq[s] == t) runs << s;
             const bool on = t < enabled.size() && enabled[t];
             const long err = !inCycle ? 0 : running ? errNow[t] - errAtCycle[t] : errNow[t];   // this cycle; whole run once over
             QString name = QString("Test %1 · %2").arg(t, 2, 10, QChar('0')).arg(funcs[t]);
@@ -1011,18 +1037,17 @@ public:
             }
             used++;
             int done = 0;
-            double secs = 0, frac = 0;
-            const bool live = running && inCycle && runs.contains(cur);
-            for (int s : runs)
-                if (inCycle && (s <= lastDone || passedAll)) { done++; secs += stepEnd.value(s) - stepEnd.value(s - 1, 0.0); }
-            if (live) {
-                int past = 0;
-                for (int s : thrStep) past += s > cur;
-                frac = thrStep.isEmpty() ? 0 : double(past) / thrStep.size();
-                secs += stepClock.elapsed() / 1000.0;
+            double secs = 0;
+            bool live = false;
+            for (int s : runs) {
+                const double part = inCycle ? stepPart(s) : 0;
+                if (part >= 1) { done++; secs += stepEnd.value(s) - stepEnd.value(s - 1, 0.0); }
+                else live |= running && inCycle && (part > 0 || thrStep.contains(s));   // some threads past it: in progress
             }
-            const double p = (done + frac) / runs.size();
-            const QString runsTxt = runs.size() > 1 ? QString(" · runs %1 times per cycle").arg(runs.size()) : "";
+            if (live) secs += stepClock.elapsed() / 1000.0;
+            const double p = inCycle ? share(runs) : 0;
+            const QString runsTxt = t == 0 ? " · background check around every block of every step"
+                                  : runs.size() > 1 ? QString(" · runs %1 times per cycle").arg(runs.size()) : "";
             const char *state = err ? "failed" : live ? "running" : done == runs.size() ? "passed" : done ? "partial" : "queued";
             QString st = err ? QString("Failed · %1 err").arg(err)
                        : live ? QString("Running · %1%").arg(int(p * 100))
