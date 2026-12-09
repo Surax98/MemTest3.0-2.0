@@ -70,8 +70,50 @@ static uint32_t repeats(const mt_test *t, const mt_global *g)
 
 static int has_err(__m128i e) { return _mm_movemask_epi8(_mm_cmpeq_epi8(e, _mm_setzero_si128())) != 0xffff; }
 
+// Error path only: note a bad 16-byte lane.
+static void locate(mt_loc *loc, const uint8_t *base, const uint8_t *p, __m128i d)
+{
+    if (!has_err(d)) return;
+    size_t o = (size_t)(p - base);
+    if (!loc->nbad || o < loc->first) loc->first = o;
+    loc->nbad++;
+}
+
+// Compare 16 bytes at p with v into the error mask e; with a locator, also note where. The verify loops are
+// always_inline and called with loc = NULL on the hot path, so the compiler drops the locator there.
+#define CHK(p, v) do { __m128i d_ = _mm_xor_si128(LD(p), (v)); e = _mm_or_si128(e, d_); if (loc) locate(loc, base, (p), d_); } while (0)
+
+// One verify round of SimpleTest: regenerate the walk and compare.
+static inline __attribute__((always_inline)) __m128i simple_verify(uint8_t *base, uint8_t *end, uint32_t seed, const mt_test *t,
+                                                                  const mt_global *g, uint32_t chunk, uint32_t lanes, uint8_t groups,
+                                                                  uint8_t tail, uint32_t gap, uint32_t pf, mt_loc *loc)
+{
+    // Memory is unchanged between rounds, so C would let the compiler merge them: force every round to re-read.
+    __asm__ __volatile__("" ::: "memory");
+    __m128i e = _mm_setzero_si128(), x[3], x6 = _mm_setzero_si128();
+    base_pattern(seed, 1, g, x);
+    for (uint32_t k = lanes; k >= 1; k--) {
+        uint8_t *p = base + (size_t)(k - 1) * chunk;
+        do {
+            apply_mode(t, x, &x6);
+            uint8_t c = groups;
+            do {
+                PF(p + pf);
+                CHK(p, x[0]);      x[0] = _mm_add_epi32(x[0], x6);
+                CHK(p + 16, x[1]); x[1] = _mm_add_epi32(x[1], x6);
+                CHK(p + 32, x[2]); x[2] = _mm_add_epi32(x[2], x6);
+                p += 48;
+            } while (--c);
+            if (tail > 1) { CHK(p, x[1]); p += 16; }
+            if (tail >= 1) { CHK(p, x[0]); p += 16; }
+            p += gap;
+        } while (p < end);
+    }
+    return e;
+}
+
 // SimpleTest.
-int mt_simple(uint8_t *base, size_t size, const mt_test *t, const mt_global *g, __m128i *err)
+int mt_simple(uint8_t *base, size_t size, const mt_test *t, const mt_global *g, __m128i *err, mt_loc *loc)
 {
     if (size < 0x1000) return 0;
     uint8_t *end = base + size;
@@ -110,27 +152,15 @@ int mt_simple(uint8_t *base, size_t size, const mt_test *t, const mt_global *g, 
             } while (p < end);
         }
         for (uint32_t r = reads; r >= 1; r--) {           // verify, `reads` times
-            __m128i e = _mm_setzero_si128();
-            x6 = _mm_setzero_si128();
-            base_pattern(seed, 1, g, x);
-            for (uint32_t k = lanes; k >= 1; k--) {
-                uint8_t *p = base + (size_t)(k - 1) * chunk;
-                do {
-                    apply_mode(t, x, &x6);
-                    uint8_t c = groups;
-                    do {
-                        PF(p + pf);
-                        e = _mm_or_si128(e, _mm_xor_si128(LD(p), x[0]));      x[0] = _mm_add_epi32(x[0], x6);
-                        e = _mm_or_si128(e, _mm_xor_si128(LD(p + 16), x[1])); x[1] = _mm_add_epi32(x[1], x6);
-                        e = _mm_or_si128(e, _mm_xor_si128(LD(p + 32), x[2])); x[2] = _mm_add_epi32(x[2], x6);
-                        p += 48;
-                    } while (--c);
-                    if (tail > 1) { e = _mm_or_si128(e, _mm_xor_si128(LD(p), x[1])); p += 16; }
-                    if (tail >= 1) { e = _mm_or_si128(e, _mm_xor_si128(LD(p), x[0])); p += 16; }
-                    p += gap;
-                } while (p < end);
+            __m128i e = simple_verify(base, end, seed, t, g, chunk, lanes, groups, tail, gap, pf, NULL);
+            if (has_err(e)) {
+                *err = e;
+                if (loc) {   // replay this round to find the bad lanes
+                    *loc = (mt_loc){ 1, 0, 0 };
+                    simple_verify(base, end, seed, t, g, chunk, lanes, groups, tail, gap, pf, loc);
+                }
+                return 0;
             }
-            if (has_err(e)) { *err = e; return 0; }
         }
     }
     return 1;
@@ -152,23 +182,34 @@ int mt_refresh_fill(uint8_t *base, size_t size, const mt_global *g)
     return 1;
 }
 
-int mt_refresh_verify(uint8_t *base, size_t size, const mt_global *g, __m128i *err)
+static inline __attribute__((always_inline)) __m128i refresh_scan(uint8_t *base, size_t size, const mt_global *g, mt_loc *loc)
 {
-    if (size < 0x1000) return 0;
     __m128i e = _mm_setzero_si128();
     for (uint8_t *p = base; p < base + size;) {
         __m128i x[3];
         base_pattern((uint32_t)(uintptr_t)p, 0, g, x);
         for (int i = 0; i < 0x55; i++, p += 48) {
             PF(p + 0x400);
-            e = _mm_or_si128(e, _mm_xor_si128(LD(p), x[0]));
-            e = _mm_or_si128(e, _mm_xor_si128(LD(p + 16), x[1]));
-            e = _mm_or_si128(e, _mm_xor_si128(LD(p + 32), x[2]));
+            CHK(p, x[0]);
+            CHK(p + 16, x[1]);
+            CHK(p + 32, x[2]);
         }
-        e = _mm_or_si128(e, _mm_xor_si128(LD(p), x[0])); p += 16;
+        CHK(p, x[0]); p += 16;
     }
-    if (has_err(e)) { *err = e; return 0; }
-    return 1;
+    return e;
+}
+
+int mt_refresh_verify(uint8_t *base, size_t size, const mt_global *g, __m128i *err, mt_loc *loc)
+{
+    if (size < 0x1000) return 0;
+    __m128i e = refresh_scan(base, size, g, NULL);
+    if (!has_err(e)) return 1;
+    *err = e;
+    if (loc) {   // re-read the range to find the bad lanes
+        *loc = (mt_loc){ 1, 0, 0 };
+        refresh_scan(base, size, g, loc);
+    }
+    return 0;
 }
 
 // "Block Mirror": swap mirrored positions; a full pass leaves data unchanged.

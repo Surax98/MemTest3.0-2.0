@@ -217,7 +217,7 @@ static atomic_long errs[16], printed;
 static int tui;
 static atomic_int cur_cycle;                         // shared with the UI thread (draw, report)
 static _Atomic double t_start, t_cycle, prev_cycle;
-static char mem_line[200], page_line[160], note[200], err_ring[8][160];
+static char mem_line[200], page_line[160], note[200], err_ring[8][224];
 static pthread_mutex_t ui_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static double now(void)
@@ -246,16 +246,19 @@ static void info(char *line, size_t n, const char *fmt, ...)
     if (!tui) { printf("%s\n", line); fflush(stdout); }
 }
 
-static void report(int t, int th, size_t off, __m128i e)
+static void report(int t, int th, size_t off, __m128i e, const mt_loc *l)
 {
     uint32_t m[4];
-    char tb[16];
+    char tb[16], at[64] = "";
     _mm_storeu_si128((__m128i *)m, e);
+    if (l && l->scanned && l->nbad)
+        snprintf(at, sizeof at, ", first at +0x%zx, %zu bad lane(s)", off + l->first, l->nbad);
+    else if (l && l->scanned) snprintf(at, sizeof at, ", not repeatable");   // correct on a re-read: the read went wrong
     atomic_fetch_add(&errs[t], 1);
     long k = atomic_fetch_add(&printed, 1);
     pthread_mutex_lock(&ui_lock);
-    snprintf(err_ring[k % 8], sizeof err_ring[0], "%s  test %d, cycle %d, thread %d, +%zu MB, xor mask %08x%08x%08x%08x",
-             hms(tb, now() - t_start), t, cur_cycle, th, off >> 20, m[3], m[2], m[1], m[0]);
+    snprintf(err_ring[k % 8], sizeof err_ring[0], "%s  test %d, cycle %d, thread %d, +%zu MB, xor mask %08x%08x%08x%08x%s",
+             hms(tb, now() - t_start), t, cur_cycle, th, off >> 20, m[3], m[2], m[1], m[0], at);
     if (!tui && k < 100) { printf("*** ERROR %s\n", err_ring[k % 8]); fflush(stdout); }
     pthread_mutex_unlock(&ui_lock);
 }
@@ -263,12 +266,12 @@ static void report(int t, int th, size_t off, __m128i e)
 // ---------------------------------------------------------------- one test step on one window
 static int refresh_on(void) { return C.test[0].enable != 0; }
 
-static int kernel(const test_cfg *T, uint8_t *a, size_t n, __m128i *e)
+static int kernel(const test_cfg *T, uint8_t *a, size_t n, __m128i *e, mt_loc *l)
 {
     *e = _mm_setzero_si128();
     switch (T->func) {
-    case F_SIMPLE: return mt_simple(a, n, &T->t, &C.g, e);
-    case F_REFRESH: return mt_refresh_verify(a, n, &C.g, e);
+    case F_SIMPLE: return mt_simple(a, n, &T->t, &C.g, e, l);
+    case F_REFRESH: return mt_refresh_verify(a, n, &C.g, e, l);
     case F_MIRROR: return mt_mirror(a, n, &T->t, &C.g);
     case F_MIRROR128: return mt_mirror128(a, n, &T->t, &C.g);
     default: return 0;                         // BlockMove: not implemented, load_cfg disables it
@@ -286,15 +289,18 @@ static void run_step(int t, uint8_t *w, size_t wsz, int th, uint8_t *base)
     size_t blk = block_bytes(T, wsz), rem = wsz;
     uint8_t *a = w;
     __m128i e;
+    mt_loc l = { 0 };
     do {
         size_t off = (size_t)(a - base);
         if (keep) {
-            if (!kernel(T, a, blk, &e)) report(t, th, off, e);
-            if (!mt_refresh_verify(a, blk, &C.g, &e)) { report(t, th, off, e); mt_refresh_fill(a, blk, &C.g); }
+            l.scanned = 0;
+            if (!kernel(T, a, blk, &e, &l)) report(t, th, off, e, &l);
+            if (!mt_refresh_verify(a, blk, &C.g, &e, &l)) { report(t, th, off, e, &l); mt_refresh_fill(a, blk, &C.g); }
         } else {
-            if (refresh_on() && !mt_refresh_verify(a, blk, &C.g, &e)) { report(0, th, off, e); mt_refresh_fill(a, blk, &C.g); }
+            if (refresh_on() && !mt_refresh_verify(a, blk, &C.g, &e, &l)) { report(0, th, off, e, &l); mt_refresh_fill(a, blk, &C.g); }
             if (t) {
-                if (!kernel(T, a, blk, &e)) report(t, th, off, e);
+                l.scanned = 0;
+                if (!kernel(T, a, blk, &e, &l)) report(t, th, off, e, &l);
                 if (refresh_on()) mt_refresh_fill(a, blk, &C.g);
             }
         }
@@ -307,8 +313,9 @@ static void run_step(int t, uint8_t *w, size_t wsz, int th, uint8_t *base)
 static void run_item(int step, uint8_t *w, size_t wsz, int th, uint8_t *base)
 {
     __m128i e;
+    mt_loc l = { 0 };
     if (step < 0) { if (refresh_on()) mt_refresh_fill(w, wsz, &C.g); }
-    else if (step == C.nseq) { if (refresh_on() && !mt_refresh_verify(w, wsz, &C.g, &e)) report(0, th, (size_t)(w - base), e); }
+    else if (step == C.nseq) { if (refresh_on() && !mt_refresh_verify(w, wsz, &C.g, &e, &l)) report(0, th, (size_t)(w - base), e, &l); }
     else run_step(C.seq[step], w, wsz, th, base);
 }
 

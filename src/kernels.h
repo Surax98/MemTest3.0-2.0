@@ -18,9 +18,15 @@ typedef struct {            // [TestN]
     uint32_t time_pct;      // Time (%), 0..255                 (ctx+0x44)
 } mt_test;
 
-// Return: 1 = pass, 0 = data error (mask filled) or invalid block.
-int mt_simple(uint8_t *base, size_t size, const mt_test *t, const mt_global *g, __m128i *err);
+// Where a failing check failed, found by re-reading the block on the error path only.
+typedef struct {
+    int scanned;            // 1: the block was re-read
+    size_t first, nbad;     // offset in the block of the first bad 16-byte lane, bad lanes (0: not repeatable)
+} mt_loc;
+
+// Return: 1 = pass, 0 = data error (mask filled, `loc` too if given) or invalid block.
+int mt_simple(uint8_t *base, size_t size, const mt_test *t, const mt_global *g, __m128i *err, mt_loc *loc);
 int mt_refresh_fill(uint8_t *base, size_t size, const mt_global *g);
-int mt_refresh_verify(uint8_t *base, size_t size, const mt_global *g, __m128i *err);
+int mt_refresh_verify(uint8_t *base, size_t size, const mt_global *g, __m128i *err, mt_loc *loc);
 int mt_mirror(uint8_t *base, size_t size, const mt_test *t, const mt_global *g);
 int mt_mirror128(uint8_t *base, size_t size, const mt_test *t, const mt_global *g);
