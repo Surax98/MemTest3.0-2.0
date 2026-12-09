@@ -1,6 +1,6 @@
 # Maintainer: Surax98 <giacomo.surace@gmail.com>
 pkgname=memtest1.0+4.0
-pkgver=0.0.1
+pkgver=0.0.5
 pkgrel=1
 pkgdesc="MemTest1.0+4.0: multi-threaded RAM stability tester with a terminal view and a Qt6 GUI"
 arch=('x86_64')
