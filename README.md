@@ -1,5 +1,12 @@
 # 🧠 MemTest: 3.0+2.0
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/banner-light.png">
+    <img alt="MemTest: 3.0+2.0" src="docs/images/banner.png">
+  </picture>
+</p>
+
 > *"You Can (Not) Be Stable."*
 >
 > Named in the spirit of a certain robot-and-angst film series that could never settle on a version number.
