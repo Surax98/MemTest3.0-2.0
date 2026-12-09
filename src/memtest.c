@@ -16,6 +16,7 @@
 #include <string.h>
 #include <strings.h>
 #include <stdarg.h>
+#include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
@@ -410,6 +411,17 @@ static void pages_init(void)
 {
     static const int sizes[] = { 2048, 1024, 512, 256, 128, 64, 32, 16 };
     char top[16] = "never", v[16];
+    // One THP switcher at a time, locked before the settings are read: a second one would save the first
+    // one's switched values as the originals and put those back at exit. The lock lives until exit.
+    int lock = -1;
+    if (geteuid() == 0) {
+        lock = open("/run/memtest-thp.lock", O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+        if (lock >= 0 && flock(lock, LOCK_EX | LOCK_NB)) {
+            close(lock);
+            lock = -1;
+            INFO(note, "warning: another memtest is switching THP sizes: this run only uses the sizes it gets without switching");
+        }
+    }
     bracketed(THP "/enabled", top, sizeof top);
     int usable = 0;   // largest size this process can get without changing anything
     for (int i = 0; i < 8; i++) {
@@ -427,7 +439,7 @@ static void pages_init(void)
         if (strcmp(v, "never")) usable = 2048;
     }
     page_usable = usable;
-    thp_root = nthp && geteuid() == 0 && access(thp_path[0], W_OK) == 0;
+    thp_root = nthp && lock >= 0 && access(thp_path[0], W_OK) == 0;
     if (!linux_mode) { page_kb[npage++] = 4; return; }   // classic: plain 4 KB pages
     if (thp_root) {   // 2 MB, 4 KB, then every mTHP size from the largest
         for (int i = 0; i < nthp; i++) {
@@ -463,7 +475,9 @@ static int pages_parse(const char *arg)
         for (int i = 0; i < nthp && !ok && !*e && e != t; i++) ok = thp_kb[i] == v;
         if (!ok) return fprintf(stderr, "--pages: %s is not a page size this kernel offers\n", t), 1;
         if (!page_rootless((int)v) && !thp_root)
-            return fprintf(stderr, "--pages: %s pages need root (THP sizes are switched system-wide)\n", kb_str(kb, (int)v)), 1;
+            return fprintf(stderr, geteuid() ? "--pages: %s pages need root (THP sizes are switched system-wide)\n"
+                                             : "--pages: %s pages can't be switched now (another memtest is switching THP sizes)\n",
+                           kb_str(kb, (int)v)), 1;
         if (npage == 16) return fprintf(stderr, "--pages: at most 16 entries\n"), 1;
         page_kb[npage++] = (int)v;
     }

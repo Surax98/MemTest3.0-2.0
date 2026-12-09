@@ -12,7 +12,7 @@ Status: open / fixed / fixed, unverified / needs decision / won't fix / not a bu
 | BUG-05 | low | `src/memtest.c` UI-shared globals | fixed |
 | BUG-08 | low | `gui/main.cpp` setState, error card colours | fixed |
 | BUG-06 | low | `src/memtest.c` run_step, window tail | needs decision |
-| BUG-07 | low | `src/memtest.c` pages_init / thp_restore | needs decision |
+| BUG-07 | low | `src/memtest.c` pages_init / thp_restore | fixed |
 | NB-01 | - | clang-tidy: mmap size 0, `tid` leak, taint on execv | not a bug |
 
 ## BUG-01 (high): OOM protection is off whenever memtest can lock memory without root
@@ -86,13 +86,17 @@ Status: open / fixed / fixed, unverified / needs decision / won't fix / not a bu
   takes the remainder (`if (rem < 2 * blk) blk = rem;`, one line, changes the block size of the last block);
   (c) round Linux-mode windows to a multiple of 64 MB (fixes fixed sizes, not window/3).
 
-## BUG-07 (low, needs decision): two root runs at once can leave the THP settings changed
+## BUG-07 (low): two root runs at once can leave the THP settings changed
 - **Where:** `src/memtest.c` `pages_init()` saves sysfs values, `thp_restore()` writes them back.
-- **What:** a second root instance started while the first one has switched THP saves the switched values
-  ("never" / "madvise") as the originals. It restores those at exit, after the first one restored the real ones.
+- **What:** a second root instance started while the first one has switched THP saved the switched values
+  ("never" / "madvise") as the originals, and put those back at exit, after the first one restored the real ones.
 - **Trigger:** `sudo memtest cfg --linux` twice (or GUI helper + CLI) with overlapping mTHP cycles.
-- **Options:** (a) `flock` on a file under `/run`; when taken, the second run doesn't switch THP (no root
-  sizes); (b) refuse to start; (c) leave as is (one memory test at a time is the normal use).
+- **Fix:** a root run takes `flock` on `/run/memtest-thp.lock` *before* reading the settings and keeps it until exit
+  (the kernel drops it even after SIGKILL). A second root run that can't get it doesn't switch THP: it warns and
+  uses only the sizes available right now; `--pages` with a size it would have to switch is refused with a message.
+- **Evidence:** copy of memtest on a fake sysfs folder (writes replace the file, like sysfs), two root runs: A
+  switches to 1 MB, B starts, A stops, then B stops. Before: left `2048=[never] 1024=[madvise]` (originals
+  `[inherit] [never]`). After: originals back, B printed the warning. A single root run still switches and restores.
 
 ## NB-01: static analysis hits that are not bugs
 - clang-analyzer "mmap size 0" (line ~513): `wmb >= gran > 0` on every path (`mb >= gran`, `nw <= mb/gran`).
