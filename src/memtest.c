@@ -211,8 +211,9 @@ static size_t block_bytes(const test_cfg *T, size_t wsz)
 // Plain mode prints lines; the terminal view (tui) keeps them for the screen instead.
 static volatile sig_atomic_t stop;
 static atomic_long errs[16], printed;
-static int cur_cycle, tui;
-static double t_start, t_cycle, prev_cycle;
+static int tui;
+static atomic_int cur_cycle;                         // shared with the UI thread (draw, report)
+static _Atomic double t_start, t_cycle, prev_cycle;
 static char mem_line[200], page_line[160], note[200], err_ring[8][160];
 static pthread_mutex_t ui_lock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -555,7 +556,7 @@ static void *worker(void *arg)
 }
 
 // ---------------------------------------------------------------- terminal view
-static volatile int ui_quit;
+static atomic_int ui_quit;
 static const char screen_off[] = "\033[?25h\033[?1049l";
 static void restore_screen(void) { if (tui) { tui = 0; fputs(screen_off, stdout); fflush(stdout); } }
 
