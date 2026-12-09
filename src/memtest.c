@@ -215,6 +215,7 @@ static size_t block_bytes(const test_cfg *T, size_t wsz)
 static atomic_int stop;                              // set by SIGINT and read by every thread (lock-free: signal-safe)
 static atomic_long errs[16], printed;
 static int tui, linux_mode;
+static atomic_int alloc_failed;                      // errno of a failed test-memory mmap, 0 = none
 static atomic_int cur_cycle;                         // shared with the UI thread (draw, report)
 static _Atomic double t_start, t_cycle, prev_cycle;
 static char mem_line[200], page_line[160], note[200], err_ring[8][224];
@@ -561,9 +562,15 @@ static void *worker(void *arg)
         thr_step[th] = -2;
         pthread_barrier_wait(&bar);
         uint8_t *m = mmap(NULL, thr_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (m == MAP_FAILED) { perror("mmap"); exit(3); }
-        madvise(m, thr_bytes, cur_kb == 4 ? MADV_NOHUGEPAGE : MADV_HUGEPAGE);
-        populate(m, thr_bytes, th == 0 && cycle == 1);
+        if (m == MAP_FAILED) {   // end the run cleanly: the summary keeps the errors of earlier cycles
+            alloc_failed = errno ? errno : ENOMEM;
+            INFO(note, "error: could not allocate %zu MB of test memory (%s)", thr_bytes >> 20, strerror(alloc_failed));
+            stop = 1;
+            m = NULL;
+        } else {
+            madvise(m, thr_bytes, cur_kb == 4 ? MADV_NOHUGEPAGE : MADV_HUGEPAGE);
+            populate(m, thr_bytes, th == 0 && cycle == 1);
+        }
         if (pthread_barrier_wait(&bar) == PTHREAD_BARRIER_SERIAL_THREAD) {
             char kb[16];
             double total = (double)thr_bytes * nthreads, got = -1;   // bytes on the requested size, -1: unknown
@@ -585,12 +592,12 @@ static void *worker(void *arg)
             t_cycle = now();
         }
         pthread_barrier_wait(&bar);
-        for (int s = -1; s <= C.nseq && !stop; s++) {
+        for (int s = -1; m && s <= C.nseq && !stop; s++) {
             thr_step[th] = s;
             for (size_t o = 0; o < thr_bytes && !stop; o += win_bytes) run_item(s, m + o, win_bytes, th, m);
             if (atomic_fetch_add(&step_done[s + 1], 1) == nthreads - 1) progress(s);
         }
-        munmap(m, thr_bytes);
+        if (m) munmap(m, thr_bytes);
         if (!next_cycle(cycle)) break;
     }
     return NULL;
@@ -914,8 +921,10 @@ int main(int argc, char **argv)
         if (n) printf("  test %2d: %ld error(s)\n", t, n);
         total += n;
     }
-    printf("\n%s after %.1f min: %ld error(s)\n", total ? "FAILED" : stop ? "STOPPED by user" : "PASSED",
-           (now() - t_start) / 60, total);
-    return total ? 1 : stop ? 130 : 0;
+    if (alloc_failed)
+        printf("aborted: could not allocate %zu MB of test memory per thread (%s)\n", thr_bytes >> 20, strerror(alloc_failed));
+    printf("\n%s after %.1f min: %ld error(s)\n",
+           total ? "FAILED" : alloc_failed ? "ABORTED" : stop ? "STOPPED by user" : "PASSED", (now() - t_start) / 60, total);
+    return total ? 1 : alloc_failed ? 3 : stop ? 130 : 0;
 }
 #endif

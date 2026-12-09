@@ -703,13 +703,14 @@ public:
     {
         tick.stop();
         if (st == QProcess::CrashExit) result = "CRASHED";
-        else if (result.isEmpty()) result = code == 0 ? "PASSED" : "FAILED";
+        else if (result.isEmpty()) result = code == 0 ? "PASSED" : code == 1 ? "FAILED" : "ABORTED";   // 2 usage, 3 no memory
         QString tail = QString("%1 error(s) · %2").arg(totalErrors).arg(hms(runClock.elapsed()));
         if (result == "PASSED") {
             log->add("PASS", QString("Cycle %1 completed with %2 errors").arg(cycle).arg(totalErrors - errorsAtCycle));
             log->add("PASS", QString("Test passed · %1 cycle(s) · %2").arg(cycle).arg(tail));
         } else if (result == "STOPPED") log->add("INFO", "Stopped by user · " + tail);
         else if (result == "CRASHED") log->add("ERROR", "memtest exited unexpectedly · " + tail);
+        else if (result == "ABORTED") log->add("ERROR", QString("Test aborted · memtest exited with code %1 · %2").arg(code).arg(tail));
         else log->add("ERROR", "Test failed · " + tail);
         for (QWidget *w : std::initializer_list<QWidget *>{ cfg, open, mode, cycles, pagesBox }) w->setEnabled(true);
         updateStart();
@@ -785,7 +786,7 @@ public:
             totalErrors++;
         } else if (is(R"(^test +(\d+): (\d+) error)")) {   // final per-test totals
             errNow[m.captured(1).toInt() & 15] = m.captured(2).toLong();
-        } else if (is(R"(^(PASSED|FAILED|STOPPED by user) after .*: (\d+) error)")) {
+        } else if (is(R"(^(PASSED|FAILED|ABORTED|STOPPED by user) after .*: (\d+) error)")) {
             result = m.captured(1).startsWith("STOPPED") ? "STOPPED" : m.captured(1);
             totalErrors = m.captured(2).toLong();   // final, authoritative count
         } else if (!l.isEmpty() && !l.startsWith("memtest (")) {
@@ -1057,7 +1058,7 @@ public:
                 subtitle->setText(QString("Test %1 · step %2 of %3 · %4 of %5 passed this cycle")
                                       .arg(testOf(cur), 2, 10, QChar('0')).arg(cur + 2).arg(steps).arg(passed).arg(used));
         } else if (!result.isEmpty()) {
-            title->setText(result == "PASSED" ? "Test passed" : result == "STOPPED" ? "Test stopped" : result == "CRASHED" ? "Test crashed" : "Test failed");
+            title->setText(result == "PASSED" ? "Test passed" : result == "STOPPED" ? "Test stopped" : result == "CRASHED" ? "Test crashed" : result == "ABORTED" ? "Test aborted" : "Test failed");
             subtitle->setText(QString("%1 · %2 error(s) · %3").arg(cycText, QString::number(totalErrors), cfg->currentText()));
         } else {
             title->setText("Ready");
