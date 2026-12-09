@@ -21,6 +21,7 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -697,6 +698,52 @@ static void on_sigint2(int s)
 }
 static void on_sigint(int s) { (void)s; stop = 1; signal(SIGINT, on_sigint2); }
 
+// ---------------------------------------------------------------- memory pinning
+// mlock (keeps the test memory in RAM) needs root, CAP_IPC_LOCK or an unlimited RLIMIT_MEMLOCK.
+static int lock_ok(void)
+{
+    struct rlimit r;
+    if (geteuid() == 0 || (!getrlimit(RLIMIT_MEMLOCK, &r) && r.rlim_cur == RLIM_INFINITY)) return 1;
+    FILE *f = fopen("/proc/self/status", "r");
+    char l[256];
+    unsigned long long eff = 0;
+    while (f && fgets(l, sizeof l, f) && sscanf(l, "CapEff: %llx", &eff) != 1) {}
+    if (f) fclose(f);
+    return (eff >> 14) & 1;   // CAP_IPC_LOCK
+}
+
+// Interactive runs without pinning: offer `sudo setcap cap_ipc_lock+ep <this binary>`, then restart with it.
+static void offer_lock_fix(char **argv)
+{
+    char self[PATH_MAX], ans[16] = "";
+    ssize_t n = readlink("/proc/self/exe", self, sizeof self - 1);
+    if (lock_ok() || n < 0 || !isatty(0) || !isatty(1)) return;
+    self[n] = 0;
+    if (getenv("MEMTEST_LOCK_ASKED")) {   // we just applied it and restarted: don't ask in a loop
+        fprintf(stderr, "warning: setcap was applied but memory pinning is still off (is %s on a nosuid mount?)\n", self);
+        return;
+    }
+    printf("Memory pinning is off: the kernel may swap parts of the test memory out, and those parts\n"
+           "would not be tested. Fix it once (asks for your password):\n  sudo setcap cap_ipc_lock+ep %s\n"
+           "Apply it now? [y/N] ", self);
+    fflush(stdout);
+    if (!fgets(ans, sizeof ans, stdin) || (ans[0] != 'y' && ans[0] != 'Y')) return;
+    pid_t p = fork();
+    if (p == 0) {
+        execlp("sudo", "sudo", "setcap", "cap_ipc_lock+ep", self, (char *)NULL);
+        perror("sudo");
+        _exit(127);
+    }
+    int st = 0;
+    if (p < 0 || waitpid(p, &st, 0) < 0 || !WIFEXITED(st) || WEXITSTATUS(st)) {
+        fprintf(stderr, "setcap failed: continuing without memory pinning\n");
+        return;
+    }
+    setenv("MEMTEST_LOCK_ASKED", "1", 1);
+    execv(self, argv);   // restart: the new capability applies from the next exec
+    perror("execv");
+}
+
 // --serve: root helper for the GUI, started once through pkexec. Commands on stdin, one per line:
 //   run<TAB>arg<TAB>...   start memtest with these arguments (its output goes to our stdout)
 //   stop                  Ctrl+C for the running test
@@ -782,6 +829,7 @@ int main(int argc, char **argv)
         else if (i + 1 < argc && !strcmp(argv[i], "--cycles")) C.cycles = atoi(argv[++i]);
         else { fprintf(stderr, "unknown option %s\n", argv[i]); return 2; }
     }
+    if (!list_only) offer_lock_fix(argv);
     long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
     nthreads = threads > 0 ? threads : linux_mode ? (int)ncpu : mt_threads(ncpu, (int32_t)(meminfo_kb("MemAvailable") >> 10));
 
@@ -812,6 +860,7 @@ int main(int argc, char **argv)
             printf("test %2d: %s, block %d, %s\n", t, fn_name[C.test[t].func], C.test[t].block,
                    C.test[t].enable ? "enabled" : "disabled");
     }
+    if (!tui) printf("memory lock: %s\n", lock_ok() ? "ok" : "missing");
     if (!tui) {   // every size the kernel offers; "current" = what memtest gets without changing anything
         char kb[16];
         printf("page sizes:");

@@ -34,18 +34,17 @@ The package installs `memtest`, `memtest-gui` (with a desktop entry) and the con
 ## ⬇️ Download (any Linux x86-64)
 
 Grab `memtest-<version>-linux-x86_64.tar.gz` from the **Releases** page, unpack it, and run `./memtest-gui`.
-It needs glibc ≥ 2.39 and Qt6 ≥ 6.4 (`qt6-base` + `qt6-svg`) installed. Once per download:
+It needs glibc ≥ 2.39 and Qt6 ≥ 6.4 (`qt6-base` + `qt6-svg`) installed.
 
-```sh
-sudo setcap cap_ipc_lock+ep memtest   # lets memtest lock memory without root
-```
+📌 memtest locks its test memory in RAM so none of it gets swapped out untested. If it can't, both
+`memtest` and the GUI offer the fix at startup (`setcap cap_ipc_lock+ep`, asks for your password once).
 
 ## 🔨 Build
 
 ```sh
 cmake -S . -B build
 cmake --build build -j
-cmake --build build --target cap   # once per rebuild: lets memtest lock memory without root
+cmake --build build --target cap   # optional: memory-lock fix (memtest and the GUI also offer it)
 ```
 
 ## 🚀 Usage

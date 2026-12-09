@@ -3,6 +3,8 @@
 QWidget { background: transparent; color: @TEXT; font-family: "Inter"; font-size: 14px; }
 QScrollArea, QWidget#page { background: @BG; border: none; }
 QToolTip { background: @PANEL; color: @TEXT; border: 1px solid @BORDER; padding: 6px 8px; }
+QDialog, QMessageBox { background: @PANEL; }
+QMessageBox QLabel { color: @TEXT; }
 
 *[mono="true"] { font-family: "JetBrains Mono"; }
 

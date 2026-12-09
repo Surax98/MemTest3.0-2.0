@@ -337,6 +337,8 @@ public:
     std::function<void()> onFinished;   // selftest hook
     bool busy() const { return proc.state() != QProcess::NotRunning || helperRun; }
     bool elevated() const { return isRoot || helperReady; }
+    QString lockState;   // "ok" / "missing": can memtest pin its memory (from `memtest --list`)
+    static QStringList elevateCmd() { return QProcess::splitCommand(qEnvironmentVariable("MEMTEST_ELEVATE", "pkexec")); }
     QPushButton *allBtn = new QPushButton("All"), *errBtn = new QPushButton("Errors only");
     QToolButton *copyBtn = new QToolButton;
     LogView *log = new LogView;
@@ -728,6 +730,8 @@ public:
             for (int t = 0; t < v.size() && t < 16; t++) errNow[t] = qMax(errNow[t], v[t].toLong());
         } else if (is(R"(, (\d+) steps per cycle)")) {
             steps = m.captured(1).toInt();
+        } else if (is(R"(^memory lock: (\w+)$)")) {
+            lockState = m.captured(1);
         } else if (is(R"(^page sizes: (.*)$)")) {
             if (pageSizes.isEmpty()) {
                 auto it = QRegularExpression(R"((\d+) ([KM]B) \((no root|root)(, current)?\))").globalMatch(m.captured(1));
@@ -771,7 +775,7 @@ public:
             stepClock.start();
         } else if (is(R"(^warning: (.*)$)")) {
             QString w = m.captured(1);
-            if (w.contains("mlock")) w += " · fix once: run `cmake --build build --target cap`";
+            if (w.contains("mlock")) w += " · fix once: sudo setcap cap_ipc_lock+ep " + memtest;
             log->add("WARN", w);
         } else if (is(R"(^pages: (\d+ [KM]B)(.*)$)")) {
             pages = m.captured(1);
@@ -834,6 +838,41 @@ public:
         if (legendOkText) legendOkText->setText(isRoot ? "running as root" : helperReady ? "root access granted" : "no root");
     }
 
+    // At startup: if memtest can't pin its memory, offer to give it CAP_IPC_LOCK (setcap through pkexec).
+    void offerLockFix()
+    {
+        QSettings st("memtest", "memtest-gui");
+        if (lockState != "missing" || st.value("skipLockFix").toBool()) return;
+        QMessageBox box(QMessageBox::Question, "Memory pinning is off",
+                        "memtest can't lock its test memory in RAM, so the kernel may swap parts of it out "
+                        "and those parts would not be tested.\n\nFix it once by allowing memtest to lock memory? "
+                        "This asks for your password.",
+                        QMessageBox::NoButton, this);
+        box.setInformativeText("Runs: setcap cap_ipc_lock+ep " + memtest);
+        QPushButton *apply = box.addButton("Apply fix", QMessageBox::AcceptRole);
+        box.addButton("Not now", QMessageBox::RejectRole);
+        box.setDefaultButton(apply);
+        box.setCheckBox(new QCheckBox("Don't ask again"));
+        box.exec();
+        if (box.checkBox()->isChecked()) st.setValue("skipLockFix", true);
+        if (box.clickedButton() != apply) return;
+        QStringList cmd = elevateCmd();
+        auto p = new QProcess(this);
+        p->setProcessChannelMode(QProcess::MergedChannels);
+        connect(p, &QProcess::finished, this, [this, p](int code) {
+            p->deleteLater();
+            if (!busy()) loadTests();   // re-reads "memory lock:"
+            if (code == 0 && lockState == "ok") log->add("PASS", "Memory pinning enabled · test memory stays in RAM");
+            else log->add("WARN", "Memory pinning not enabled" + (code ? " (setcap failed or was cancelled)" : QString(" (is memtest on a nosuid mount?)")));
+        });
+        connect(p, &QProcess::errorOccurred, this, [this, p](QProcess::ProcessError e) {
+            if (e == QProcess::FailedToStart) { log->add("WARN", "Memory pinning not enabled: could not start " + p->program()); p->deleteLater(); }
+        });
+        log->add("INFO", "Asking for permission to enable memory pinning…");
+        const QString prog = cmd.takeFirst();
+        p->start(prog, cmd << "setcap" << "cap_ipc_lock+ep" << memtest);
+    }
+
     // Ask once for root (pkexec password dialog); `revert` undoes the pick if access is refused.
     void requestRoot(std::function<void()> revert)
     {
@@ -842,7 +881,7 @@ public:
         elevating = true;
         updateStart();
         log->add("INFO", "Asking for root access to switch page sizes…");
-        QStringList cmd = QProcess::splitCommand(qEnvironmentVariable("MEMTEST_ELEVATE", "pkexec"));
+        QStringList cmd = elevateCmd();
         const QString prog = cmd.takeFirst();
         helper.start(prog, cmd << memtest << "--serve");
     }
@@ -1077,8 +1116,10 @@ int main(int argc, char **argv)
     app.setStyleSheet(Theme::styleSheet());
     Window w;
     w.show();
+    const bool selftest = argc == 3 && QString(argv[1]) == "--selftest";
+    if (!selftest) QTimer::singleShot(0, &w, [&w] { w.offerLockFix(); });
 
-    if (argc == 3 && QString(argv[1]) == "--selftest") {   // real 3-cycle 64 MB run, screenshots in <dir>
+    if (selftest) {   // real 3-cycle 64 MB run, screenshots in <dir>
         QDir dir(argv[2]);
         w.extraArgs = { "--mem", "64" };
         w.cycles->setValue(3);
@@ -1089,12 +1130,21 @@ int main(int argc, char **argv)
         const bool rootTest = qEnvironmentVariableIsSet("MEMTEST_ELEVATE");
         QTimer::singleShot(500, &w, [&w, shot, rootTest] {
             shot("idle.png");
+            if (rootTest && w.lockState == "missing") {   // accept the startup prompt: setcap through MEMTEST_ELEVATE
+                QTimer::singleShot(300, &w, [shot] {
+                    auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+                    if (!box) return;
+                    box->grab().save(QDir(qEnvironmentVariable("MEMTEST_SHOTS")).filePath("lock-prompt.png"));
+                    for (QAbstractButton *b : box->buttons()) if (b->text() == "Apply fix") b->click();
+                });
+                w.offerLockFix();
+            }
             w.rotate->setChecked(true);   // rotate the rootless sizes (2 MB, 4 KB)
             shot("idle-rotate.png");
             if (rootTest) w.pageChecks[1]->setChecked(true);   // 1 MB: needs root, so this asks for it
             auto go = new QTimer(&w);
             QObject::connect(go, &QTimer::timeout, &w, [&w, go, shot, rootTest] {
-                if (rootTest && !w.helperReady) return;   // wait for the root helper
+                if (rootTest && (!w.helperReady || w.lockState != "ok")) return;   // wait for the root helper and setcap
                 go->stop();
                 if (rootTest) shot("idle-root.png");
                 w.run();
@@ -1116,10 +1166,12 @@ int main(int argc, char **argv)
                     shot("narrow.png");
                     bool ok = w.result == "PASSED" && w.cycle == 3 && w.tiles.size() == 16 && passed + off == 16 &&
                               w.log->text().contains("4 KB pages") && w.pageSizes.size() > 1 &&
-                              (!rootTest || w.log->text().contains("Cycle 2 · 1 MB pages (100% of memory)")) &&
+                              (!rootTest || (w.log->text().contains("Cycle 2 · 1 MB pages (100% of memory)") &&
+                                             w.lockState == "ok")) &&
                               w.log->text().contains("Test passed") && w.pct->text() == "100%";
                     printf("selftest %s: result %s, cycle %d, %d tests (%d passed, %d not run), pct %s\n", ok ? "ok" : "FAILED",
                            qPrintable(w.result), w.cycle, int(w.tiles.size()), passed, off, qPrintable(w.pct->text()));
+                    if (!ok) printf("lock: %s\nlog:\n%s\n", qPrintable(w.lockState), qPrintable(w.log->text()));
                     int other = w.cfg->findText("Default", Qt::MatchStartsWith);   // another config rebuilds the tiles
                     if (other >= 0) {
                         w.cfg->setCurrentIndex(other);
