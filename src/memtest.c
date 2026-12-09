@@ -823,6 +823,19 @@ static int serve(void)
     return 0;
 }
 
+// A whole decimal number in [lo, hi], or exit 2: "abc" must not silently become 0 (= endless) or "16G" 16 MB.
+static long num_arg(const char *opt, const char *v, long lo, long hi)
+{
+    char *e;
+    errno = 0;
+    long n = strtol(v, &e, 10);
+    if (errno || e == v || *e || n < lo || n > hi) {
+        fprintf(stderr, "%s: expected a number from %ld to %ld, got '%s'\n", opt, lo, hi, v);
+        exit(2);
+    }
+    return n;
+}
+
 #ifndef MEMTEST_NO_MAIN
 int main(int argc, char **argv)
 {
@@ -839,10 +852,15 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--progress")) progress_lines = 1;
         else if (!strcmp(argv[i], "--list")) list_only = 1;
         else if (i + 1 < argc && !strcmp(argv[i], "--pages")) pages_arg = argv[++i];
-        else if (i + 1 < argc && !strcmp(argv[i], "--mem")) mem_override_mb = strtoul(argv[++i], NULL, 10);
-        else if (i + 1 < argc && !strcmp(argv[i], "--threads")) threads = atoi(argv[++i]);
-        else if (i + 1 < argc && !strcmp(argv[i], "--cycles")) C.cycles = atoi(argv[++i]);
+        else if (i + 1 < argc && !strcmp(argv[i], "--mem")) mem_override_mb = (size_t)num_arg("--mem (MB)", argv[++i], 1, INT_MAX);
+        else if (i + 1 < argc && !strcmp(argv[i], "--threads")) threads = (int)num_arg("--threads", argv[++i], 1, 4096);
+        else if (i + 1 < argc && !strcmp(argv[i], "--cycles")) C.cycles = (int32_t)num_arg("--cycles", argv[++i], 0, 250);
         else { fprintf(stderr, "unknown option %s\n", argv[i]); return 2; }
+    }
+    if (pages_arg && !linux_mode) { fprintf(stderr, "--pages needs --linux (classic mode always uses 4 KB pages)\n"); return 2; }
+    if (mem_override_mb && !list_only && mem_override_mb > (size_t)(meminfo_kb("MemAvailable") >> 10)) {
+        fprintf(stderr, "--mem: %zu MB is more than the available memory (%ld MB)\n", mem_override_mb, meminfo_kb("MemAvailable") >> 10);
+        return 2;
     }
     if (!list_only) offer_lock_fix(argv);
     long ncpu = sysconf(_SC_NPROCESSORS_ONLN);

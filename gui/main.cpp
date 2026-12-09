@@ -662,7 +662,7 @@ public:
     {
         QStringList args{ cfg->currentData().toString(), "--cycles", QString::number(cycles->v), "--progress" };
         if (mode->currentIndex() == 0) args << "--linux";
-        if (QString pg = pagesArg(); !pg.isEmpty()) args << "--pages" << pg;
+        if (QString pg = pagesArg(); !pg.isEmpty() && mode->currentIndex() == 0) args << "--pages" << pg;   // classic: always 4 KB
         args << extraArgs;
         clearConfig();   // the run prints the config again
         thrStep.clear();
