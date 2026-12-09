@@ -1,4 +1,4 @@
-// MemTest1.0+4.0 test kernels (SSE2): address-derived patterns, SimpleTest, RefreshStable, mirror tests.
+// MemTest: 4.0+1.0 test kernels (SSE2): address-derived patterns, SimpleTest, RefreshStable, mirror tests.
 #pragma once
 #include <stdatomic.h>
 #include <stddef.h>

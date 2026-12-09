@@ -1,4 +1,4 @@
-// memtest: MemTest1.0+4.0, a multi-threaded RAM stability tester for Linux. Kernels in kernels.c.
+// memtest: MemTest: 4.0+1.0, a multi-threaded RAM stability tester for Linux. Kernels in kernels.c.
 // Default (classic) mode: thread count and memory sizing as 32-bit worker processes would need.
 // --linux: same tests and order; one thread per CPU, all free memory, locked, 2 MB pages.
 // usage: memtest <config.cfg> [--linux] [--cycles N] [--threads N] [--mem MB]
@@ -722,7 +722,7 @@ static void draw(void)
     char t1[16], t2[16], t3[16];
 
     pthread_mutex_lock(&ui_lock);
-    P("\033[H\033[1;7m MemTest1.0+4.0 \033[0m \033[1m%s\033[0m   %s mode\033[K\n",
+    P("\033[H\033[1;7m MemTest: 4.0+1.0 \033[0m \033[1m%s\033[0m   %s mode\033[K\n",
       C.name, linux_mode ? "optimized" : "classic");
     P(" %s\033[K\n", mem_line);
     if (*page_line) P(" %s\033[K\n", page_line);
@@ -1020,7 +1020,7 @@ int main(int argc, char **argv)
     tui = !list_only && isatty(1) && term && strcmp(term, "dumb");
     if (tui) { fputs("\033[?1049h\033[?25l\033[2J", stdout); atexit(restore_screen); }
     else {
-        printf("memtest (MemTest1.0+4.0, %s mode)  config: %s\n", linux_mode ? "optimized" : "classic", C.name);
+        printf("memtest (MemTest: 4.0+1.0, %s mode)  config: %s\n", linux_mode ? "optimized" : "classic", C.name);
         if (C.cycles) printf("%d cycle(s)", C.cycles); else printf("endless cycles");
         printf(", %d steps per cycle, Ctrl+C to stop\n", C.nseq + 2);
         if (alt_polarity) printf("background pattern inverted on even cycles (--alt-polarity)\n");

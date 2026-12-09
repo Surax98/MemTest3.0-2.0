@@ -1,4 +1,4 @@
-# How MemTest1.0+4.0 works
+# How MemTest: 4.0+1.0 works
 
 An in-depth look at the tester: what it runs, in what order, on which memory, and how it finds errors.
 For install and usage, see the [README](README.md). Line references point at `src/memtest.c` unless noted.
@@ -349,7 +349,7 @@ When stdout is not a terminal (or `TERM=dumb`), memtest prints plain lines that 
 
 | Line | When |
 | --- | --- |
-| `memtest (MemTest1.0+4.0, … mode)  config: NAME` | Header |
+| `memtest (MemTest: 4.0+1.0, … mode)  config: NAME` | Header |
 | `sequence: 1 4 6 …`, `test  N: FUNCTION, block B, enabled` | Config summary |
 | `memory lock: ok` / `missing` | Whether memory can be locked |
 | `page sizes: 2 MB (no root, current), 1 MB (root), …` | Every size the kernel offers |
