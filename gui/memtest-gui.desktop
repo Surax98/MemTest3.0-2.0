@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=MemTest: 4.0+1.0
+Name=MemTest: 3.0+2.0
 GenericName=RAM Stability Tester
 Comment=Stress-test your memory overclock
 Exec=memtest-gui

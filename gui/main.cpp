@@ -358,7 +358,7 @@ public:
 
     Window()
     {
-        setWindowTitle("MemTest: 4.0+1.0 for Linux");
+        setWindowTitle("MemTest: 3.0+2.0 for Linux");
         resize(1280, 1000);
         setMinimumWidth(420);
 
@@ -377,7 +377,7 @@ public:
         auto header = new QHBoxLayout;
         header->setSpacing(12);
         header->addWidget(logo);
-        header->addWidget(label("MemTest: 4.0+1.0", "appTitle"));
+        header->addWidget(label("MemTest: 3.0+2.0", "appTitle"));
         header->addWidget(caps("for Linux", "badge"));
         header->addStretch();
         header->addWidget(pill);

@@ -1,4 +1,4 @@
-/* MemTest: 4.0+1.0 theme. @TOKENS are filled in from the colour table in main.cpp (Theme::tokens). */
+/* MemTest: 3.0+2.0 theme. @TOKENS are filled in from the colour table in main.cpp (Theme::tokens). */
 
 QWidget { background: transparent; color: @TEXT; font-family: "Inter"; font-size: 14px; }
 QScrollArea, QWidget#page { background: @BG; border: none; }

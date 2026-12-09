@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(memtest VERSION 1.0.4 DESCRIPTION "MemTest: 4.0+1.0: RAM stability tester for Linux" LANGUAGES C CXX)
+project(memtest VERSION 1.0.4 DESCRIPTION "MemTest: 3.0+2.0: RAM stability tester for Linux" LANGUAGES C CXX)
 
 if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release)

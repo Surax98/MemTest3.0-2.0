@@ -1,4 +1,4 @@
-// MemTest: 4.0+1.0 test kernels. See kernels.h.
+// MemTest: 3.0+2.0 test kernels. See kernels.h.
 #include "kernels.h"
 #include <xmmintrin.h>
 

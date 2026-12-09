@@ -1,4 +1,4 @@
-# 🧠 MemTest: 4.0+1.0
+# 🧠 MemTest: 3.0+2.0
 
 > *"You Can (Not) Be Stable."*
 >
@@ -28,7 +28,7 @@ output protocol are explained step by step in [HOW_IT_WORKS.md](HOW_IT_WORKS.md)
 ## 📥 Install (Arch Linux)
 
 ```sh
-yay -S memtest4.0+1.0     # or any AUR helper; the PKGBUILD lives in aur/
+yay -S memtest3.0+2.0     # or any AUR helper; the PKGBUILD lives in aur/
 ```
 
 The package installs `memtest`, `memtest-gui` (with a desktop entry) and the configs, and allows
