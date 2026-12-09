@@ -709,6 +709,13 @@ static void on_sigint2(int s)
 {
     thp_restore();
     if (tui && write(1, screen_off, sizeof screen_off - 1) < 0) _exit(128 + s);
+    long n = 0;
+    for (int t = 0; t < 16; t++) n += atomic_load(&errs[t]);   // lock-free: signal-safe
+    if (n) {   // a failing run stays a failure for scripts, even when interrupted
+        static const char m[] = "\nFAILED (interrupted): errors were found\n";
+        if (write(1, m, sizeof m - 1) < 0) {}
+        _exit(1);
+    }
     _exit(128 + s);
 }
 static void on_sigint(int s) { (void)s; stop = 1; signal(SIGINT, on_sigint2); }
