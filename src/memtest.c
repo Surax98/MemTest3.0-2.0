@@ -218,7 +218,7 @@ static int tui, linux_mode;
 static atomic_int alloc_failed;                      // errno of a failed test-memory mmap, 0 = none
 static atomic_int cur_cycle;                         // shared with the UI thread (draw, report)
 static _Atomic double t_start, t_cycle, prev_cycle;
-static char mem_line[200], page_line[160], note[200], err_ring[8][224];
+static char mem_line[200], page_line[160], note[320], err_ring[8][224];
 static pthread_mutex_t ui_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static double now(void)
@@ -527,6 +527,49 @@ static long pages_cycle(int cycle)   // pick and enable this cycle's page size; 
 static size_t thr_bytes, win_bytes;
 static atomic_int step_done[34];   // threads finished per step; the last one prints progress
 
+// SimpleTest writes a block and reads it back right away, many times. When the blocks of all threads sharing the
+// L3 fit in it, most of those reads are cache hits, not DRAM reads: say so (the kernels stay as in TM5).
+static void warn_cache_resident(void)
+{
+    char path[96], v[256] = "";
+    long l3_kb = 0;
+    int sharers = 0;
+    for (int i = 0; i < 10 && !l3_kb; i++) {
+        snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu0/cache/index%d/level", i);
+        FILE *f = fopen(path, "r");
+        int level = 0;
+        if (!f) break;
+        if (fscanf(f, "%d", &level) != 1) level = 0;
+        fclose(f);
+        if (level != 3) continue;
+        snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu0/cache/index%d/size", i);   // "36864K"
+        if ((f = fopen(path, "r"))) { if (fscanf(f, "%ld", &l3_kb) != 1) l3_kb = 0; fclose(f); }
+        snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu0/cache/index%d/shared_cpu_list", i);   // "0-15,32-47"
+        if ((f = fopen(path, "r"))) { if (!fgets(v, sizeof v, f)) v[0] = 0; fclose(f); }
+    }
+    for (char *p = v; *p;) {   // count the CPUs in the list
+        long a = strtol(p, &p, 10), b = a;
+        if (*p == '-') b = strtol(p + 1, &p, 10);
+        sharers += (int)(b - a + 1);
+        while (*p && !isdigit((unsigned char)*p)) p++;
+    }
+    if (!l3_kb || !sharers) return;
+    int k = nthreads < sharers ? nthreads : sharers;   // threads on one L3 at a time
+    char list[96] = "";
+    size_t n = 0, max_blk = 0;
+    for (int t = 1; t < C.tests; t++) {
+        if (!C.test[t].enable || C.test[t].func != F_SIMPLE) continue;
+        size_t blk = block_bytes(&C.test[t], win_bytes);
+        if ((blk >> 10) * (size_t)k > (size_t)l3_kb || n >= sizeof list - 8) continue;
+        n += (size_t)snprintf(list + n, sizeof list - n, "%s%d", n ? ", " : "", t);
+        if (blk > max_blk) max_blk = blk;
+    }
+    if (n)
+        INFO(note, "warning: SimpleTest blocks of test(s) %s (up to %zu MB) x %d threads fit in the %ld MB L3: "
+                   "their read rounds mostly hit the cache, not DRAM (more threads or bigger blocks avoid it)",
+             list, max_blk >> 20, k, l3_kb >> 10);
+}
+
 static void size_cycle(int cycle)
 {
     int32_t mb, gran = C.gran;
@@ -545,6 +588,7 @@ static void size_cycle(int cycle)
     long tot = (long)wmb * nw * nthreads;
     INFO(mem_line, "cycle %d: %d threads x %d window(s) x %d MB = %ld MB (%.0f%% of RAM)", cycle, nthreads, nw, wmb, tot,
          100.0 * tot / (meminfo_kb("MemTotal") >> 10));
+    if (cycle == 1) warn_cache_resident();
 }
 
 static void *worker(void *arg)
