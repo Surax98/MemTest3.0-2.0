@@ -79,7 +79,7 @@ by switching the system's THP settings, which memtest restores at exit.
 | `--pages 2m,4k,…` | page sizes to use, one per cycle (default: 2 MB ↔ 4 KB, every size as root) |
 | `--list` | print the config's tests and the available page sizes, then exit |
 
-To cover all 9 page sizes, run as root with at least 9 cycles:
+To cover every page size the kernel offers (`--list` shows them; 9 on a recent x86 kernel), run as root with at least that many cycles:
 `sudo ./build/memtest "configs/Absolut @ anta777.cfg" --linux --cycles 9`
 
 Press `Ctrl+C` once to stop after the current block, twice to quit at once.

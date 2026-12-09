@@ -4,6 +4,7 @@
 // usage: memtest <config.cfg> [--linux] [--cycles N] [--threads N] [--mem MB]
 #define _GNU_SOURCE
 #include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -364,6 +365,7 @@ static int linux_mode;
 #define THP "/sys/kernel/mm/transparent_hugepage"
 static int page_kb[16], npage, cur_kb = 4, thp_root, page_usable;   // usable: the size MADV_HUGEPAGE gets now (0: none)
 static int thp_kb[16], nthp;               // sizes with a per-size control
+static int pmd_kb = 2048;                  // PMD-mapped THP size (hpage_pmd_size)
 static char thp_path[16][80], thp_saved[16][16];
 static volatile sig_atomic_t thp_changed;
 static long nr_base;                       // nr_anon of this cycle's size before allocating
@@ -407,9 +409,10 @@ static long thp_nr_anon(int kb)   // system-wide count of anonymous folios of th
     return n;
 }
 
+static int kb_desc(const void *a, const void *b) { return *(const int *)b - *(const int *)a; }
+
 static void pages_init(void)
 {
-    static const int sizes[] = { 2048, 1024, 512, 256, 128, 64, 32, 16 };
     char top[16] = "never", v[16];
     // One THP switcher at a time, locked before the settings are read: a second one would save the first
     // one's switched values as the originals and put those back at exit. The lock lives until exit.
@@ -423,8 +426,23 @@ static void pages_init(void)
         }
     }
     bracketed(THP "/enabled", top, sizeof top);
+    // The sizes this kernel offers: every hugepages-<N>kB folder, largest first. Only those with an
+    // `enabled` switch can back this process's memory (e.g. 8 kB may exist for shmem only).
+    int sizes[15], n = 0;   // 15: page_kb[] also holds 4 KB
+    DIR *d = opendir(THP);
+    for (struct dirent *e; d && n < 15 && (e = readdir(d));) {
+        int kb, end = 0;
+        if (sscanf(e->d_name, "hugepages-%dkB%n", &kb, &end) == 1 && end && !e->d_name[end] && kb > 4) sizes[n++] = kb;
+    }
+    if (d) closedir(d);
+    qsort(sizes, n, sizeof *sizes, kb_desc);
+    FILE *f = fopen(THP "/hpage_pmd_size", "r");   // bytes; the size the top switch and AnonHugePages refer to
+    long pmd = 0;
+    if (f && fscanf(f, "%ld", &pmd) != 1) pmd = 0;
+    if (f) fclose(f);
+    if (pmd >= 8192) pmd_kb = (int)(pmd >> 10);
     int usable = 0;   // largest size this process can get without changing anything
-    for (int i = 0; i < 8; i++) {
+    for (int i = 0; i < n; i++) {
         snprintf(thp_path[nthp], sizeof thp_path[0], THP "/hugepages-%dkB/enabled", sizes[i]);
         if (!bracketed(thp_path[nthp], v, sizeof v)) continue;
         if (!usable && (!strcmp(v, "always") || !strcmp(v, "madvise") || (!strcmp(v, "inherit") && strcmp(top, "never"))))
@@ -432,16 +450,16 @@ static void pages_init(void)
         strcpy(thp_saved[nthp], v);
         thp_kb[nthp++] = sizes[i];
     }
-    if (!nthp && bracketed(THP "/enabled", v, sizeof v)) {   // kernel < 6.8: no per-size controls, the top switch is the 2 MB one
+    if (!nthp && pmd >= 8192 && bracketed(THP "/enabled", v, sizeof v)) {   // kernel < 6.8: no per-size switches, the top one drives the PMD size
         snprintf(thp_path[0], sizeof thp_path[0], THP "/enabled");
         strcpy(thp_saved[0], v);
-        thp_kb[nthp++] = 2048;
-        if (strcmp(v, "never")) usable = 2048;
+        thp_kb[nthp++] = pmd_kb;
+        if (strcmp(v, "never")) usable = pmd_kb;
     }
     page_usable = usable;
     thp_root = nthp && lock >= 0 && access(thp_path[0], W_OK) == 0;
     if (!linux_mode) { page_kb[npage++] = 4; return; }   // classic: plain 4 KB pages
-    if (thp_root) {   // 2 MB, 4 KB, then every mTHP size from the largest
+    if (thp_root) {   // the largest (2 MB on x86), 4 KB, then every other size from the largest
         for (int i = 0; i < nthp; i++) {
             page_kb[npage++] = thp_kb[i];
             if (i == 0) page_kb[npage++] = 4;
@@ -494,7 +512,7 @@ static long pages_cycle(int cycle)   // pick and enable this cycle's page size; 
             for (int i = 0; i < nthp; i++) thp_set(i, thp_kb[i] == cur_kb ? "madvise" : "never");
         }
     }
-    return cur_kb > 4 && cur_kb < 2048 ? thp_nr_anon(cur_kb) : -1;
+    return cur_kb > 4 && cur_kb != pmd_kb ? thp_nr_anon(cur_kb) : -1;
 }
 static size_t thr_bytes, win_bytes;
 static atomic_int step_done[34];   // threads finished per step; the last one prints progress
@@ -540,7 +558,7 @@ static void *worker(void *arg)
         if (pthread_barrier_wait(&bar) == PTHREAD_BARRIER_SERIAL_THREAD) {
             char kb[16];
             double total = (double)thr_bytes * nthreads, got = -1;   // bytes on the requested size, -1: unknown
-            if (cur_kb == 2048) {
+            if (cur_kb == pmd_kb) {   // AnonHugePages counts PMD-mapped THP only
                 FILE *f = fopen("/proc/self/smaps_rollup", "r");
                 char l[128];
                 long huge = 0;

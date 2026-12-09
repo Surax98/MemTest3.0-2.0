@@ -40,15 +40,20 @@ Status: open / fixed / fixed, unverified / needs decision / won't fix / not a bu
 - **What:** the usable page size was found only from the per-size files `hugepages-<N>kB/enabled`. Those exist
   since kernel 6.8 (mTHP). On older kernels (Debian 12: 6.1, Ubuntu 22.04: 5.15, RHEL 9: 5.14) `nthp` stays 0, so
   the cycle list is `{4 KB}` only, although the README promises 2 MB / 4 KB and THP may be on. `--pages 2m`
-  is refused too, and the GUI lists only 4 KB.
+  is refused too, and the GUI lists only 4 KB. The sizes were also a fixed table (2 MB..16 KB), not what the
+  kernel offers.
 - **Trigger:** execution path: no `hugepages-*` dirs -> `usable = 0` -> `page_kb = {4}`.
-- **Fix:** with no per-size controls, the top-level `transparent_hugepage/enabled` stands in as the 2 MB control
-  (same values always / madvise / never, so switching and restoring as root work unchanged).
-- **Evidence:** simulated pre-6.8 sysfs (a copy built with `THP` pointing at a folder holding only `enabled`):
-  before `page sizes: 4 KB (no root, current)`, after `2 MB (no root, current), 4 KB (no root)`; `--pages 2m`
-  accepted; as root (top = never) cycle 1 ran 2 MB, cycle 2 4 KB, and `never` was written back at exit.
-  Unchanged on this 7.3 kernel (all 9 sizes listed). **Unverified** on a real pre-6.8 kernel: run
-  `memtest <cfg> --linux --list` there and check that `page sizes:` shows `2 MB`.
+- **Fix:** the list is now read from the kernel, not a fixed table: every `hugepages-<N>kB` folder with an
+  `enabled` switch, largest first (8 kB exists on this kernel for shmem only and is skipped). With no per-size
+  switches, the top-level `transparent_hugepage/enabled` drives the PMD size read from `hpage_pmd_size` (not an
+  assumed 2 MB). The 2 MB special cases (AnonHugePages, nr_anon) use that PMD size too.
+- **Evidence:** a copy built with `THP` pointing at fake sysfs folders, `--linux --list`:
+  - pre-6.8 x86 (only `enabled` + `hpage_pmd_size`): before `4 KB` only, after `2 MB (no root, current), 4 KB`;
+  - pre-6.8 with a 512 MB PMD: `512 MB, 4 KB`; no THP at all: `4 KB`;
+  - mTHP kernel with 2048/64/16 kB switches and a shmem-only 8 kB folder: `2 MB, 64 KB, 16 KB, 4 KB`;
+  - as root on that layout: cycles 2 MB, 4 KB, 64 KB, 16 KB, settings restored at exit.
+  Real 7.3 kernel: same 9 sizes as before; ctest and GUI selftest pass. **Unverified** on a real pre-6.8 kernel:
+  run `memtest <cfg> --linux --list` there and check that `page sizes:` shows `2 MB`.
 
 ## BUG-04 (medium): after a run, tiles show "Passed" for a test that failed in an earlier cycle
 - **Where:** `gui/main.cpp` `refresh()`, `err = errNow[t] - errAtCycle[t]`.
