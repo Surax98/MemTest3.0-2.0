@@ -419,6 +419,12 @@ static void pages_init(void)
         strcpy(thp_saved[nthp], v);
         thp_kb[nthp++] = sizes[i];
     }
+    if (!nthp && bracketed(THP "/enabled", v, sizeof v)) {   // kernel < 6.8: no per-size controls, the top switch is the 2 MB one
+        snprintf(thp_path[0], sizeof thp_path[0], THP "/enabled");
+        strcpy(thp_saved[0], v);
+        thp_kb[nthp++] = 2048;
+        if (strcmp(v, "never")) usable = 2048;
+    }
     page_usable = usable;
     thp_root = nthp && geteuid() == 0 && access(thp_path[0], W_OK) == 0;
     if (!linux_mode) { page_kb[npage++] = 4; return; }   // classic: plain 4 KB pages
