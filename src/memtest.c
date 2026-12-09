@@ -889,6 +889,27 @@ static long num_arg(const char *opt, const char *v, long lo, long hi)
     return n;
 }
 
+// EDAC memory-controller totals (all mc*); 0 when no EDAC driver is loaded.
+static int edac_counts(long *ce, long *ue)
+{
+    char path[96];
+    int found = 0;
+    *ce = *ue = 0;
+    for (int i = 0; i < 64; i++) {
+        long *dst[2] = { ce, ue };
+        const char *name[2] = { "ce_count", "ue_count" };
+        for (int k = 0; k < 2; k++) {
+            snprintf(path, sizeof path, "/sys/devices/system/edac/mc/mc%d/%s", i, name[k]);
+            FILE *f = fopen(path, "r");
+            long v = 0;
+            if (!f) continue;
+            if (fscanf(f, "%ld", &v) == 1) { *dst[k] += v; found = 1; }
+            fclose(f);
+        }
+    }
+    return found;
+}
+
 #ifndef MEMTEST_NO_MAIN
 int main(int argc, char **argv)
 {
@@ -971,6 +992,8 @@ int main(int argc, char **argv)
     pthread_t *tid = calloc(nthreads, sizeof *tid), ui;
     thr_step = calloc(nthreads, sizeof *thr_step);
     for (int i = 0; i < nthreads; i++) thr_step[i] = -2;
+    long ce0 = 0, ue0 = 0;
+    int edac = edac_counts(&ce0, &ue0);
     t_start = now();
     int ui_on = tui || progress_lines;
     if (ui_on) pthread_create(&ui, NULL, ui_loop, NULL);
@@ -994,6 +1017,9 @@ int main(int argc, char **argv)
         if (n) printf("  test %2d: %ld error(s)\n", t, n);
         total += n;
     }
+    long ce = 0, ue = 0;
+    if (edac && edac_counts(&ce, &ue) && (ce > ce0 || ue > ue0))
+        printf("ECC: %ld corrected and %ld uncorrected memory error(s) during the run: the memory is not stable\n", ce - ce0, ue - ue0);
     if (alloc_failed)
         printf("aborted: could not allocate %zu MB of test memory per thread (%s)\n", thr_bytes >> 20, strerror(alloc_failed));
     printf("\n%s after %.1f min: %ld error(s)\n",
