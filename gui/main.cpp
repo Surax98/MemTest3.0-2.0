@@ -958,7 +958,7 @@ public:
             QVector<int> runs;
             for (int s = -1; s <= seq.size(); s++) if (testOf(s) == t) runs << s;
             const bool on = t < enabled.size() && enabled[t];
-            const long err = inCycle ? errNow[t] - errAtCycle[t] : 0;
+            const long err = !inCycle ? 0 : running ? errNow[t] - errAtCycle[t] : errNow[t];   // this cycle; whole run once over
             QString name = QString("Test %1 · %2").arg(t, 2, 10, QChar('0')).arg(funcs[t]);
             if (!on || runs.isEmpty()) {
                 tiles[t]->set("off", on ? "Not used" : "Disabled", 0, "—", err, err > 0,
