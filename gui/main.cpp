@@ -562,7 +562,7 @@ public:
         QString here = QDir(QCoreApplication::applicationDirPath()).filePath("memtest");
         memtest = QFileInfo(here).isExecutable() ? here : QStandardPaths::findExecutable("memtest");
         if (!memtest.isEmpty()) {
-            QDir cd(QDir(QCoreApplication::applicationDirPath()).filePath(MEMTEST_CONFIG_DIR));   // relative = next to the binary
+            QDir cd(QDir(QCoreApplication::applicationDirPath()).filePath(qEnvironmentVariable("MEMTEST_CONFIG_DIR", MEMTEST_CONFIG_DIR)));   // relative = next to the binary; env overrides (tests)
             for (const QFileInfo &f : cd.entryInfoList({ "*.cfg" }, QDir::Files, QDir::Name))
                 cfg->addItem(f.completeBaseName(), f.absoluteFilePath());
             int a = cfg->findText("Absolut", Qt::MatchStartsWith);

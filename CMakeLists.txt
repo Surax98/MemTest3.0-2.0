@@ -72,5 +72,5 @@ set_tests_properties(cli_bad_cycles cli_pages_needs_linux PROPERTIES WILL_FAIL T
 if(TARGET memtest-gui)
     file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/selftest")   # screenshots
     add_test(NAME gui_selftest COMMAND memtest-gui --selftest "${CMAKE_CURRENT_BINARY_DIR}/selftest")
-    set_tests_properties(gui_selftest PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 300)
+    set_tests_properties(gui_selftest PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;MEMTEST_CONFIG_DIR=${CMAKE_SOURCE_DIR}/configs" TIMEOUT 300)
 endif()
