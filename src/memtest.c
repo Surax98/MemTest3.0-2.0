@@ -18,6 +18,7 @@
 #include <stdarg.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -744,6 +745,9 @@ int main(int argc, char **argv)
     nthreads = threads > 0 ? threads : linux_mode ? (int)ncpu : mt_threads(ncpu, (int32_t)(meminfo_kb("MemAvailable") >> 10));
 
     // If memory runs short, the kernel should kill this test, not the user's applications.
+    // With file capabilities (setcap) the process is non-dumpable and /proc/self/* is owned by root,
+    // so the write below fails; dumpable again, it works (ptrace still needs our capabilities).
+    prctl(PR_SET_DUMPABLE, 1, 0, 0, 0);
     FILE *o = fopen("/proc/self/oom_score_adj", "w");
     if (o) { fputs("1000", o); fclose(o); }
 
