@@ -20,7 +20,7 @@ static uint16_t rol16(uint16_t v) { return (uint16_t)(v << 1 | v >> 15); }
 // Lanes of p rotating left, then lanes of ~p: adjacent bus words are complements.
 static void base_pattern(uint32_t a, int swap, const mt_global *g, __m128i x[3])
 {
-    uint8_t buf[128] = {0};
+    uint16_t buf[64] = {0};
     uint32_t p = a >> 12;
     p += p >> 16;
     uint16_t dx = (uint16_t)p, ax = (uint16_t)~p;
@@ -29,8 +29,8 @@ static void base_pattern(uint32_t a, int swap, const mt_global *g, __m128i x[3])
     int32_t left = 0x18;
     do {
         for (uint32_t i = 0; i < (w >> 1); i++) {
-            ((uint16_t *)buf)[(pos >> 1) + i] = dx;
-            ((uint16_t *)(buf + w))[(pos >> 1) + i] = ax;
+            buf[(pos >> 1) + i] = dx;
+            buf[((pos + w) >> 1) + i] = ax;
             dx = rol16(dx);
             ax = rol16(ax);
         }
@@ -38,8 +38,8 @@ static void base_pattern(uint32_t a, int swap, const mt_global *g, __m128i x[3])
         left -= (int32_t)w;
     } while (left > 0 && pos + 2 * w <= sizeof buf);
     x[0] = _mm_loadu_si128((const __m128i *)buf);
-    x[1] = _mm_loadu_si128((const __m128i *)(buf + 16));
-    x[2] = _mm_loadu_si128((const __m128i *)(buf + 32));
+    x[1] = _mm_loadu_si128((const __m128i *)buf + 1);
+    x[2] = _mm_loadu_si128((const __m128i *)buf + 2);
 }
 
 // Pattern Mode, applied before every chunk. Mode 1 uses the fixed
