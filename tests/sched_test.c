@@ -43,6 +43,16 @@ int main(int argc, char **argv)
     run_item(C.nseq, m, n, 0, m);
     assert(errs[0] == 1 && errs[3] == 1 && errs[4] == 0 && errs[15] == 0);
 
+    // Linux mode: 64 MB in 24 MB blocks = 24 + 40, so the 16 MB tail is tested too (classic: 24 + 24, as TM5)
+    linux_mode = 1;
+    int32_t blk = C.test[1].block;
+    C.test[1].block = 24;
+    m[n - 77] ^= 2;
+    run_step(1, m, n, 0, m);
+    assert(errs[0] == 2);                                  // the refresh check before SimpleTest saw the tail
+    C.test[1].block = blk;
+    linux_mode = 0;
+
     // BlockMove is not implemented: it must be skipped, not booked as memory errors on healthy RAM
     char path[] = "/tmp/sched_test_XXXXXX";
     FILE *f = fdopen(mkstemp(path), "w");

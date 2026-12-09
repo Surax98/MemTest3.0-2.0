@@ -214,7 +214,7 @@ static size_t block_bytes(const test_cfg *T, size_t wsz)
 // Plain mode prints lines; the terminal view (tui) keeps them for the screen instead.
 static atomic_int stop;                              // set by SIGINT and read by every thread (lock-free: signal-safe)
 static atomic_long errs[16], printed;
-static int tui;
+static int tui, linux_mode;
 static atomic_int cur_cycle;                         // shared with the UI thread (draw, report)
 static _Atomic double t_start, t_cycle, prev_cycle;
 static char mem_line[200], page_line[160], note[200], err_ring[8][224];
@@ -291,6 +291,8 @@ static void run_step(int t, uint8_t *w, size_t wsz, int th, uint8_t *base)
     __m128i e;
     mt_loc l = { 0 };
     do {
+        // Linux mode: the last block takes the remainder, so no part of the window skips the test (classic: as TM5)
+        if (linux_mode && rem < 2 * blk) blk = rem;
         size_t off = (size_t)(a - base);
         if (keep) {
             l.scanned = 0;
@@ -363,7 +365,6 @@ static void populate(uint8_t *p, size_t n, int warn)
 // Classic mode: worker count and sizing from mt_threads/mt_mb_per_thread, one window per thread.
 // --linux: one thread per CPU (64-bit needs no oversubscription), all free memory, split per thread
 // into equal windows of at most Testing Window Size, so block sizes behave as in classic mode; locked, 2 MB pages.
-static int linux_mode;
 
 // ---------------------------------------------------------------- page sizes
 // Each cycle tests one page size, rotating through page_kb[]. 4 KB: MADV_NOHUGEPAGE. Larger sizes:
