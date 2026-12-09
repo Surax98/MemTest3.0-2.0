@@ -88,7 +88,8 @@ int mt_simple(uint8_t *base, size_t size, const mt_test *t, const mt_global *g, 
     uint32_t reads = repeats(t, g);
 
     for (uint32_t pass = 4; pass >= 1; pass--) {
-        uint32_t seed = (uint32_t)(uintptr_t)base + pass;
+        // base_pattern only uses address bits 12 and up: the pass goes there, or all four passes write the same data
+        uint32_t seed = (uint32_t)(uintptr_t)base + (pass << 12);
         __m128i x[3], x6 = _mm_setzero_si128();
         base_pattern(seed, 1, g, x);
         for (uint32_t k = lanes; k >= 1; k--) {           // write
