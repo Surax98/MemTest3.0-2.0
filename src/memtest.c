@@ -120,8 +120,10 @@ static void load_cfg(const char *path)
         exit(2);
     }
     for (int t = 1; t < C.tests; t++)
-        if (C.test[t].enable && C.test[t].func == F_BLOCKMOVE)
-            fprintf(stderr, "warning: [Test%d] BlockMove is not implemented and always reports failure\n", t);
+        if (C.test[t].enable && C.test[t].func == F_BLOCKMOVE) {
+            fprintf(stderr, "warning: [Test%d] BlockMove is not implemented, skipped\n", t);
+            C.test[t].enable = 0;
+        }
     C.g = (mt_global){ (uint32_t)C.time, (uint32_t)C.channels, (uint32_t)C.interleave, (uint32_t)C.width, (uint32_t)C.opblock };
 }
 
@@ -265,7 +267,7 @@ static int kernel(const test_cfg *T, uint8_t *a, size_t n, __m128i *e)
     case F_REFRESH: return mt_refresh_verify(a, n, &C.g, e);
     case F_MIRROR: return mt_mirror(a, n, &T->t, &C.g);
     case F_MIRROR128: return mt_mirror128(a, n, &T->t, &C.g);
-    default: return 0;                         // BlockMove: not implemented, 0 = failure
+    default: return 0;                         // BlockMove: not implemented, load_cfg disables it
     }
 }
 

@@ -42,6 +42,18 @@ int main(int argc, char **argv)
     run_step(15, m, n, 0, m);
     run_item(C.nseq, m, n, 0, m);
     assert(errs[0] == 1 && errs[3] == 1 && errs[4] == 0 && errs[15] == 0);
+
+    // BlockMove is not implemented: it must be skipped, not booked as memory errors on healthy RAM
+    char path[] = "/tmp/sched_test_XXXXXX";
+    FILE *f = fdopen(mkstemp(path), "w");
+    fputs("[Main Section]\nTests=2\nTest Sequence=1\n[Test0]\nFunction=RefreshStable\n[Test1]\nFunction=BlockMove\n", f);
+    fclose(f);
+    load_cfg(path);
+    unlink(path);
+    assert(!C.test[1].enable);
+    run_item(-1, m, n, 0, m);
+    run_step(1, m, n, 0, m);
+    assert(errs[1] == 0);
     puts("sched_test: all checks passed");
     return 0;
 }
