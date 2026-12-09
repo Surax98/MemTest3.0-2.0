@@ -212,7 +212,7 @@ static size_t block_bytes(const test_cfg *T, size_t wsz)
 
 // ---------------------------------------------------------------- status and errors
 // Plain mode prints lines; the terminal view (tui) keeps them for the screen instead.
-static volatile sig_atomic_t stop;
+static atomic_int stop;                              // set by SIGINT and read by every thread (lock-free: signal-safe)
 static atomic_long errs[16], printed;
 static int tui;
 static atomic_int cur_cycle;                         // shared with the UI thread (draw, report)
