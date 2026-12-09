@@ -54,6 +54,7 @@ int main(int argc, char **argv)
     run_item(-1, m, n, 0, m);
     run_step(1, m, n, 0, m);
     assert(errs[1] == 0);
+    free(m);
     puts("sched_test: all checks passed");
     return 0;
 }
