@@ -17,6 +17,9 @@ A multi-threaded **RAM stability tester for Linux**, with a terminal UI and a mo
 - 🖥️ Live terminal view, or a Qt6 GUI with per-test progress, errors and log
 - 🚨 Every error reports the test, cycle, thread, offset and flipped bits
 
+📖 **How it works:** the algorithm, test kernels, memory sizing, page-size rotation, error reports and
+output protocol are explained step by step in [HOW_IT_WORKS.md](HOW_IT_WORKS.md).
+
 ## 📦 Requirements
 
 - `cmake` ≥ 3.16 and `gcc` (x86-64 with SSE2)
@@ -97,6 +100,8 @@ src/       memtest CLI and test kernels (C)
 gui/       Qt6 GUI (main.cpp) and resources: theme.qss, icons, fonts
 configs/   test configurations
 tests/     self-tests
+HOW_IT_WORKS.md   in-depth guide to the internals
+BUGS.md           bug audit ledger
 ```
 
 ## 📜 Credits
