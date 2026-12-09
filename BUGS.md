@@ -1,0 +1,101 @@
+# Bug ledger
+
+Audit of 2026-12-09 (branch `fix/audit-bugs`). Severity: critical / high / medium / low.
+Status: open / fixed / fixed, unverified / needs decision / won't fix / not a bug.
+
+| ID | Sev | Where | Status |
+| --- | --- | --- | --- |
+| BUG-01 | high | `src/memtest.c` main, oom_score_adj | fixed |
+| BUG-02 | medium | `src/memtest.c` load_cfg / kernel, BlockMove | fixed |
+| BUG-03 | medium | `src/memtest.c` pages_init | fixed, unverified |
+| BUG-04 | medium | `gui/main.cpp` refresh, test tiles | fixed |
+| BUG-05 | low | `src/memtest.c` UI-shared globals | fixed |
+| BUG-08 | low | `gui/main.cpp` setState, error card colours | fixed |
+| BUG-06 | low | `src/memtest.c` run_step, window tail | needs decision |
+| BUG-07 | low | `src/memtest.c` pages_init / thp_restore | needs decision |
+| NB-01 | - | clang-tidy: mmap size 0, `tid` leak, taint on execv | not a bug |
+
+## BUG-01 (high): OOM protection is off whenever memtest can lock memory without root
+- **Where:** `src/memtest.c`, main, the `/proc/self/oom_score_adj` write.
+- **What:** memtest sets `oom_score_adj=1000` so that, when memory runs out, the kernel kills the test and not
+  the user's apps. The recommended setup (`setcap cap_ipc_lock+ep`, applied by the `cap` target, the AUR
+  `post_install`, the CLI prompt and the GUI prompt) gives the binary a file capability. Such a process is
+  non-dumpable, so its `/proc/self/*` files are owned by root and the write fails silently.
+- **Trigger:** `build/memtest` with `cap_ipc_lock=ep`, run `--linux --cycles 0 --mem 64`, read
+  `/proc/<pid>/oom_score_adj`: **200** (inherited, file owner root). The same binary without the capability: **1000**.
+- **Fix:** `prctl(PR_SET_DUMPABLE, 1)` right before the write. ptrace still needs the tracer to hold our capabilities.
+- **Evidence:** after the fix, with the capability (CapEff 0x4000): `oom_score_adj=1000`, owner `surax`. ctest passes.
+
+## BUG-02 (medium): a config with BlockMove reports memory errors on healthy RAM
+- **Where:** `src/memtest.c` `kernel()` (default branch returns 0) and `run_step()` (0 = report an error).
+- **What:** BlockMove is not implemented. Every block of such a test was booked as an error with an all-zero
+  xor mask, so the run ended `FAILED` (exit 1) although nothing was wrong. Only a warning hinted at it.
+- **Trigger:** a config with `[Test1] Function=BlockMove` in the sequence, any machine: errors on test 1 every block.
+- **Fix:** load_cfg turns BlockMove tests off (`enable = 0`) with a warning: "not implemented, skipped".
+- **Evidence:** new check in `tests/sched_test.c` (temp config with a BlockMove test: it is disabled and
+  `run_step` books no error). It failed before the fix (assert on `enable == 0`), passes after.
+
+## BUG-03 (medium): Linux mode never tests 2 MB pages on kernels older than 6.8
+- **Where:** `src/memtest.c` `pages_init()`.
+- **What:** the usable page size was found only from the per-size files `hugepages-<N>kB/enabled`. Those exist
+  since kernel 6.8 (mTHP). On older kernels (Debian 12: 6.1, Ubuntu 22.04: 5.15, RHEL 9: 5.14) `nthp` stays 0, so
+  the cycle list is `{4 KB}` only, although the README promises 2 MB / 4 KB and THP may be on. `--pages 2m`
+  is refused too, and the GUI lists only 4 KB.
+- **Trigger:** execution path: no `hugepages-*` dirs -> `usable = 0` -> `page_kb = {4}`.
+- **Fix:** with no per-size controls, the top-level `transparent_hugepage/enabled` stands in as the 2 MB control
+  (same values always / madvise / never, so switching and restoring as root work unchanged).
+- **Evidence:** simulated pre-6.8 sysfs (a copy built with `THP` pointing at a folder holding only `enabled`):
+  before `page sizes: 4 KB (no root, current)`, after `2 MB (no root, current), 4 KB (no root)`; `--pages 2m`
+  accepted; as root (top = never) cycle 1 ran 2 MB, cycle 2 4 KB, and `never` was written back at exit.
+  Unchanged on this 7.3 kernel (all 9 sizes listed). **Unverified** on a real pre-6.8 kernel: run
+  `memtest <cfg> --linux --list` there and check that `page sizes:` shows `2 MB`.
+
+## BUG-04 (medium): after a run, tiles show "Passed" for a test that failed in an earlier cycle
+- **Where:** `gui/main.cpp` `refresh()`, `err = errNow[t] - errAtCycle[t]`.
+- **What:** tile errors are counted per cycle (fine while running: "this cycle"). After the run the tiles still
+  show only the last cycle, so a test with errors in cycle 1 of 3 shows a green "Passed" next to "Test failed".
+- **Trigger:** errors only in cycle 1 of 3 -> `errAtCycle[t] == errNow[t]` from cycle 2 on -> `err = 0` -> "Passed".
+- **Fix:** once the run is over, tiles use the whole-run count `errNow[t]`.
+- **Evidence:** a fake `memtest` next to a copy of the GUI replays real output with one error on test 1 in cycle 1
+  (offscreen selftest run). Before: run FAILED, tiles "6 passed". After: "5 passed", tile 01 "Failed · 1 err"
+  (screenshot checked). Real GUI selftest (3-cycle run) still passes.
+
+## BUG-05 (low): data races on values shared with the UI thread (ThreadSanitizer)
+- **Where:** `src/memtest.c` `ui_quit` (volatile int, main vs ui_loop), `cur_cycle` / `prev_cycle` / `t_cycle` /
+  `t_start` (worker vs draw / report).
+- **What:** plain (non-atomic) shared variables: undefined behaviour in C11. In practice only a stale number on screen.
+- **Trigger:** `-fsanitize=thread` build, `--linux --cycles 3 --threads 4 --mem 64` in a terminal: 3 race reports;
+  with `--progress`: 1 (ui_quit).
+- **Fix:** make them `_Atomic` (no logic change).
+- **Evidence:** same TSan runs after the fix: 0 reports. ctest passes.
+
+## BUG-08 (low): the error card keeps its green "no errors" colours on a failed run
+- **Where:** `gui/main.cpp` `setState()`; `gui/resources/theme.qss` `#errCard[bad="true"] QLabel#errCount` etc.
+- **What:** Qt applies descendant rules that depend on a parent's dynamic property only when the child is
+  re-polished. setState re-polished the card alone, so the count, "ERRORS" label and note stayed green on the red card.
+- **Trigger:** any run with errors: the card turns red, the big error count stays green (seen in the BUG-04 screenshot).
+- **Fix:** setState re-polishes the widget's children too.
+- **Evidence:** same fake failing run: count, label and note now red (screenshot checked). Real GUI selftest passes.
+
+## BUG-06 (low, needs decision): part of each window is skipped by tests whose blocks don't divide it
+- **Where:** `src/memtest.c` `run_step()`: `while (rem >= blk)` drops the remainder.
+- **What:** `Test Block Size=2` gives window/3 rounded down to 16 MB. On this machine (896 MB windows) that is
+  288 MB x 3 = 864 MB, so 32 MB (3.6%) of every window never sees that test. Linux-mode windows can also be any
+  multiple of 16 MB, so fixed 32/64 MB blocks can leave 16-48 MB.
+- **Options:** (a) keep: same as the original program (sched_test pins `window/3/16*16`); (b) the last block
+  takes the remainder (`if (rem < 2 * blk) blk = rem;`, one line, changes the block size of the last block);
+  (c) round Linux-mode windows to a multiple of 64 MB (fixes fixed sizes, not window/3).
+
+## BUG-07 (low, needs decision): two root runs at once can leave the THP settings changed
+- **Where:** `src/memtest.c` `pages_init()` saves sysfs values, `thp_restore()` writes them back.
+- **What:** a second root instance started while the first one has switched THP saves the switched values
+  ("never" / "madvise") as the originals. It restores those at exit, after the first one restored the real ones.
+- **Trigger:** `sudo memtest cfg --linux` twice (or GUI helper + CLI) with overlapping mTHP cycles.
+- **Options:** (a) `flock` on a file under `/run`; when taken, the second run doesn't switch THP (no root
+  sizes); (b) refuse to start; (c) leave as is (one memory test at a time is the normal use).
+
+## NB-01: static analysis hits that are not bugs
+- clang-analyzer "mmap size 0" (line ~513): `wmb >= gran > 0` on every path (`mb >= gran`, `nw <= mb/gran`).
+- clang-analyzer "leak of `tid`": freed by process exit.
+- clang-analyzer taint on `execv(self, argv)`: restarts the same binary with the user's own arguments, on purpose.
+- gcc `-fanalyzer`: no warnings. clang-tidy bugprone: only style (signed bitwise, `strcmp` without `== 0`).
