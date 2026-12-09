@@ -11,7 +11,11 @@ Status: open / fixed / fixed, unverified / needs decision / won't fix / not a bu
 | BUG-04 | medium | `gui/main.cpp` refresh, test tiles | fixed |
 | BUG-05 | low | `src/memtest.c` UI-shared globals | fixed |
 | BUG-08 | low | `gui/main.cpp` setState, error card colours | fixed |
-| BUG-06 | low | `src/memtest.c` run_step, window tail | needs decision |
+| BUG-06 | low | `src/memtest.c` run_step, window tail | fixed in Linux mode (classic kept as TM5) |
+| BUG-09 | medium | `src/kernels.c` mt_simple, pass seed | fixed (deliberate TM5 difference) |
+| BUG-10 | medium | `src/memtest.c` main, option parsing | fixed |
+| BUG-11 | medium | `src/memtest.c` worker, mmap failure | fixed |
+| BUG-12 | low | `src/memtest.c` on_sigint2, exit code | fixed |
 | BUG-07 | low | `src/memtest.c` pages_init / thp_restore | fixed |
 | NB-01 | - | clang-tidy: mmap size 0, `tid` leak, taint on execv | not a bug |
 
@@ -82,7 +86,7 @@ Status: open / fixed / fixed, unverified / needs decision / won't fix / not a bu
 - **Fix:** setState re-polishes the widget's children too.
 - **Evidence:** same fake failing run: count, label and note now red (screenshot checked). Real GUI selftest passes.
 
-## BUG-06 (low, needs decision): part of each window is skipped by tests whose blocks don't divide it
+## BUG-06 (low, fixed in Linux mode): part of each window is skipped by tests whose blocks don't divide it
 - **Where:** `src/memtest.c` `run_step()`: `while (rem >= blk)` drops the remainder.
 - **What:** `Test Block Size=2` gives window/3 rounded down to 16 MB. On this machine (896 MB windows) that is
   288 MB x 3 = 864 MB, so 32 MB (3.6%) of every window never sees that test. Linux-mode windows can also be any
@@ -90,6 +94,35 @@ Status: open / fixed / fixed, unverified / needs decision / won't fix / not a bu
 - **Options:** (a) keep: same as the original program (sched_test pins `window/3/16*16`); (b) the last block
   takes the remainder (`if (rem < 2 * blk) blk = rem;`, one line, changes the block size of the last block);
   (c) round Linux-mode windows to a multiple of 64 MB (fixes fixed sizes, not window/3).
+- **Decision:** (b) in Linux mode only; classic mode stays identical to TM5.
+- **Evidence:** `sched_test` (24 MB blocks on a 64 MB window: a flip in the last 16 MB is caught).
+
+## BUG-09 (medium): SimpleTest's four passes wrote the same data
+- **Where:** `src/kernels.c` `mt_simple()`: `seed = base + pass`.
+- **What:** `base_pattern()` only uses address bits 12 and up, so adding 1..4 changed nothing: the four passes were
+  four identical write/verify sweeps. (The original program does the same.)
+- **Fix:** `seed = base + (pass << 12)`: each pass writes a different page's pattern.
+- **Evidence:** `kernel_test` (after the run the block holds the next page's pattern, not its own).
+
+## BUG-10 (medium): numeric options were parsed with atoi
+- **Where:** `src/memtest.c` main.
+- **What:** `--cycles abc` became 0 = endless; `--mem 16G` became 16 MB; `--threads 0` or negatives were accepted;
+  `--pages` was silently ignored in classic mode.
+- **Fix:** whole decimal numbers in range (`--cycles` 0–250, `--threads` 1–4096, `--mem` up to MemAvailable), and
+  `--pages` needs `--linux`; otherwise exit 2. The GUI only passes `--pages` in Linux mode.
+- **Evidence:** ctest `cli_bad_cycles`, `cli_pages_needs_linux`.
+
+## BUG-11 (medium): a failed test-memory mmap killed the run with exit(3)
+- **Where:** `src/memtest.c` worker.
+- **What:** `exit(3)` from a worker thread skipped the summary (errors of earlier cycles were lost) and raced
+  the other threads' atexit handlers. The GUI showed it as "Test failed".
+- **Fix:** the failing thread sets the stop flag and keeps the barriers balanced; the summary says `ABORTED` (exit 3)
+  or `FAILED` if errors were found. The GUI shows "Test aborted" with the exit code.
+- **Evidence:** not exercised by a test (needs an allocation failure).
+
+## BUG-12 (low): a second Ctrl+C or SIGTERM exited 130 even after errors
+- **Where:** `src/memtest.c` `on_sigint2()`.
+- **Fix:** exit 1 when any error was counted, so scripts never read an interrupted failing run as "stopped".
 
 ## BUG-07 (low): two root runs at once can leave the THP settings changed
 - **Where:** `src/memtest.c` `pages_init()` saves sysfs values, `thp_restore()` writes them back.

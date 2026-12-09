@@ -75,17 +75,19 @@ by switching the system's THP settings, which memtest restores at exit.
 | Option | Meaning |
 | --- | --- |
 | `--linux` | Linux optimized mode (default: classic) |
-| `--cycles N` | number of cycles, `0` = endless |
-| `--threads N` | override the thread count |
-| `--mem MB` | test this much memory instead of the free memory (rounded up per thread) |
-| `--pages 2m,4k,…` | page sizes to use, one per cycle (default: 2 MB ↔ 4 KB, every size as root) |
+| `--cycles N` | number of cycles, `0` = endless (max 250) |
+| `--threads N` | override the thread count (1–4096) |
+| `--mem MB` | test this much memory instead of the free memory (rounded up per thread, at most the available memory) |
+| `--pages 2m,4k,…` | page sizes to use, one per cycle (default: 2 MB ↔ 4 KB, every size as root); `--linux` only |
+| `--alt-polarity` | RefreshStable writes the inverted pattern on even cycles, so every cell is tested holding both values |
 | `--list` | print the config's tests and the available page sizes, then exit |
 
 To cover every page size the kernel offers (`--list` shows them; 9 on a recent x86 kernel), run as root with at least that many cycles:
 `sudo ./build/memtest "configs/Absolut @ anta777.cfg" --linux --cycles 9`
 
 Press `Ctrl+C` once to stop after the current block, twice to quit at once.
-Exit code `0` = passed ✅, `1` = errors found ❌, `130` = stopped.
+Exit code `0` = passed ✅, `1` = errors found ❌, `2` = bad usage or config, `3` = aborted (memory couldn't be
+allocated), `130` = stopped.
 
 ## 🧪 Tests
 
