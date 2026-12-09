@@ -2,6 +2,7 @@
 
 <p align="center">
   <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/banner.png">
     <source media="(prefers-color-scheme: light)" srcset="docs/images/banner-light.png">
     <img alt="MemTest: 3.0+2.0" src="docs/images/banner.png">
   </picture>
