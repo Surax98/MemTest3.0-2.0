@@ -40,6 +40,10 @@ static void base_pattern(uint32_t a, int swap, const mt_global *g, __m128i x[3])
     x[0] = _mm_loadu_si128((const __m128i *)buf);
     x[1] = _mm_loadu_si128((const __m128i *)buf + 1);
     x[2] = _mm_loadu_si128((const __m128i *)buf + 2);
+    if (g->invert && !swap) {   // RefreshStable only: the complement, so every cell also holds the other polarity
+        const __m128i ones = _mm_set1_epi32(-1);
+        for (int i = 0; i < 3; i++) x[i] = _mm_xor_si128(x[i], ones);
+    }
 }
 
 // Pattern Mode, applied before every chunk. Mode 1 uses the fixed

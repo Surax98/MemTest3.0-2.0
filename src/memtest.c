@@ -127,7 +127,7 @@ static void load_cfg(const char *path)
             fprintf(stderr, "warning: [Test%d] BlockMove is not implemented, skipped\n", t);
             C.test[t].enable = 0;
         }
-    C.g = (mt_global){ (uint32_t)C.time, (uint32_t)C.channels, (uint32_t)C.interleave, (uint32_t)C.width, (uint32_t)C.opblock };
+    C.g = (mt_global){ (uint32_t)C.time, (uint32_t)C.channels, (uint32_t)C.interleave, (uint32_t)C.width, (uint32_t)C.opblock, 0 };
 }
 
 // ---------------------------------------------------------------- memory sizing
@@ -525,6 +525,7 @@ static long pages_cycle(int cycle)   // pick and enable this cycle's page size; 
     return cur_kb > 4 && cur_kb != pmd_kb ? thp_nr_anon(cur_kb) : -1;
 }
 static size_t thr_bytes, win_bytes;
+static int alt_polarity;   // --alt-polarity
 static atomic_int step_done[34];   // threads finished per step; the last one prints progress
 
 // SimpleTest writes a block and reads it back right away, many times. When the blocks of all threads sharing the
@@ -598,6 +599,7 @@ static void *worker(void *arg)
         if (th == 0) {
             if (cycle > 1) prev_cycle = now() - t_cycle;
             cur_cycle = cycle;
+            C.g.invert = alt_polarity && cycle % 2 == 0;
             last_done = -2;
             size_cycle(cycle);
             nr_base = pages_cycle(cycle);
@@ -892,7 +894,7 @@ int main(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[1], "--serve")) return serve();
     if (argc < 2) {
-        fprintf(stderr, "usage: %s <config.cfg> [--linux] [--cycles N] [--threads N] [--mem MB] [--pages 2m,4k,...] [--progress] [--list]\n", argv[0]);
+        fprintf(stderr, "usage: %s <config.cfg> [--linux] [--cycles N] [--threads N] [--mem MB] [--pages 2m,4k,...] [--alt-polarity] [--progress] [--list]\n", argv[0]);
         return 2;
     }
     load_cfg(argv[1]);
@@ -902,6 +904,7 @@ int main(int argc, char **argv)
         if (!strcmp(argv[i], "--linux")) linux_mode = 1;
         else if (!strcmp(argv[i], "--progress")) progress_lines = 1;
         else if (!strcmp(argv[i], "--list")) list_only = 1;
+        else if (!strcmp(argv[i], "--alt-polarity")) alt_polarity = 1;
         else if (i + 1 < argc && !strcmp(argv[i], "--pages")) pages_arg = argv[++i];
         else if (i + 1 < argc && !strcmp(argv[i], "--mem")) mem_override_mb = (size_t)num_arg("--mem (MB)", argv[++i], 1, INT_MAX);
         else if (i + 1 < argc && !strcmp(argv[i], "--threads")) threads = (int)num_arg("--threads", argv[++i], 1, 4096);
@@ -937,6 +940,7 @@ int main(int argc, char **argv)
         printf("memtest (MemTest1.0+4.0, %s mode)  config: %s\n", linux_mode ? "optimized" : "classic", C.name);
         if (C.cycles) printf("%d cycle(s)", C.cycles); else printf("endless cycles");
         printf(", %d steps per cycle, Ctrl+C to stop\n", C.nseq + 2);
+        if (alt_polarity) printf("background pattern inverted on even cycles (--alt-polarity)\n");
         printf("sequence:");
         for (int i = 0; i < C.nseq; i++) printf(" %d", C.seq[i]);
         printf("\n");

@@ -10,6 +10,7 @@ typedef struct {            // [Global Memory Setup] + [Main Section] Time (%)
     uint32_t interleave;    // cfg+0x74
     uint32_t width_bits;    // cfg+0x78
     uint32_t op_block;      // cfg+0x7c
+    uint32_t invert;        // --alt-polarity: RefreshStable writes the complement (set on even cycles)
 } mt_global;
 
 typedef struct {            // [TestN]
