@@ -1,10 +1,10 @@
 # Maintainer: Surax98 <giacomo.surace@gmail.com>
-pkgname=memtest1.0+4.0
+pkgname=memtest4.0+1.0
 pkgver=0.0.5
 pkgrel=1
 pkgdesc="MemTest: 4.0+1.0: multi-threaded RAM stability tester with a terminal view and a Qt6 GUI"
 arch=('x86_64')
-url="https://github.com/Surax98/MemTest1.0-4.0"
+url="https://github.com/Surax98/MemTest4.0-1.0"
 license=('LicenseRef-unknown' 'OFL-1.1')     # TODO: the project's licence; OFL-1.1 covers the bundled fonts
 depends=('glibc' 'gcc-libs' 'libcap' 'qt6-base' 'qt6-svg' 'hicolor-icon-theme')
 makedepends=('cmake')
@@ -14,7 +14,7 @@ conflicts=('memtest')
 install=memtest.install
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('SKIP')   # TODO: run `updpkgsums` once the GitHub repo is public
-_src="MemTest1.0-4.0-$pkgver"   # top folder of GitHub's tag archive
+_src="MemTest4.0-1.0-$pkgver"   # top folder of GitHub's tag archive
 
 build() {
   cmake -S "$_src" -B build \

@@ -1,8 +1,8 @@
-pkgbase = memtest1.0+4.0
+pkgbase = memtest4.0+1.0
 	pkgdesc = MemTest: 4.0+1.0: multi-threaded RAM stability tester with a terminal view and a Qt6 GUI
 	pkgver = 0.0.5
 	pkgrel = 1
-	url = https://github.com/Surax98/MemTest1.0-4.0
+	url = https://github.com/Surax98/MemTest4.0-1.0
 	install = memtest.install
 	arch = x86_64
 	license = LicenseRef-unknown
@@ -17,7 +17,7 @@ pkgbase = memtest1.0+4.0
 	optdepends = polkit: test page sizes that need root from the GUI (password prompt)
 	provides = memtest
 	conflicts = memtest
-	source = memtest1.0+4.0-0.0.5.tar.gz::https://github.com/Surax98/MemTest1.0-4.0/archive/refs/tags/v0.0.5.tar.gz
+	source = memtest4.0+1.0-0.0.5.tar.gz::https://github.com/Surax98/MemTest4.0-1.0/archive/refs/tags/v0.0.5.tar.gz
 	sha256sums = SKIP
 
-pkgname = memtest1.0+4.0
+pkgname = memtest4.0+1.0
