@@ -65,8 +65,12 @@ static void setState(QWidget *w, const char *prop, const QVariant &v)
 {
     if (w->property(prop) == v) return;
     w->setProperty(prop, v);
-    w->style()->unpolish(w);
-    w->style()->polish(w);
+    // children too: QSS like `#errCard[bad="true"] QLabel#errCount` is only re-applied on polish
+    QList<QWidget *> all = w->findChildren<QWidget *>();
+    for (QWidget *x : all << w) {
+        x->style()->unpolish(x);
+        x->style()->polish(x);
+    }
 }
 
 static QString hms(qint64 ms)
